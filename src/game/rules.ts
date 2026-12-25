@@ -451,6 +451,36 @@ export function computeExplosionDamage(
   return Math.round(maxDamage * (0.25 + 0.75 * t));
 }
 
+/**
+ * Returns true if solid map geometry blocks blast shrapnel between `origin` and `target`.
+ * Checks both chest height and head height so tall walls/containers/barriers reliably shield players
+ * while open sightlines (and airbursts above low barriers) still apply splash damage.
+ */
+export function isExplosionBlocked(origin: Vec3, target: Vec3, colliders: AABB[]): boolean {
+  const testRay = (endY: number): boolean => {
+    const startX = origin.x;
+    const startY = Math.max(0.25, origin.y);
+    const startZ = origin.z;
+    const dx = target.x - startX;
+    const dy = endY - startY;
+    const dz = target.z - startZ;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.25) return false;
+    const dir: Vec3 = { x: dx / dist, y: dy / dist, z: dz / dist };
+    const start: Vec3 = { x: startX, y: startY, z: startZ };
+
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      if (box.maxY - box.minY < 0.35) continue;
+      const hit = rayIntersectAABB(start, dir, box, dist - 0.12);
+      if (hit !== null) return true;
+    }
+    return false;
+  };
+
+  return testRay(target.y + 1.0) && testRay(target.y + 1.55);
+}
+
 export const SLIDE_DURATION = 0.62;
 export const SLIDE_COOLDOWN = 0.45;
 export const SLIDE_START_SPEED = 13.4;

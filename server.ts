@@ -542,6 +542,7 @@ async function createApp() {
           weaponId: (typeof msg.weaponId === 'string' ? msg.weaponId : 'rifle') as ServerWeaponId,
           muzzle: msg.muzzle as { x: number; y: number; z: number } | undefined,
           end: msg.end as { x: number; y: number; z: number } | undefined,
+          velocity: msg.velocity as { x: number; y: number; z: number } | undefined,
           hits: Array.isArray(msg.hits) ? (msg.hits as Array<{ targetPlayerId: string; isHead?: boolean }>) : undefined,
         });
         if (!res.accepted) return;
@@ -554,6 +555,7 @@ async function createApp() {
             weaponId: res.weaponId,
             muzzle: res.muzzle,
             end: res.end,
+            velocity: res.velocity,
           },
           ws
         );

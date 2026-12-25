@@ -1,3 +1,6 @@
+import { isExplosionBlocked } from '../game/rules.ts';
+import { MAP_COLLIDERS } from '../game/worldData.ts';
+
 export type ServerWeaponId = 'rifle' | 'shotgun' | 'sniper' | 'smg' | 'launcher';
 export type ServerClassId = 'assault' | 'sniper' | 'engineer' | 'scout';
 export type TeamId = 'alpha' | 'bravo';
@@ -48,6 +51,8 @@ export interface ServerPlayerState {
   sliding: boolean;
   sprinting: boolean;
   superSprinting: boolean;
+  ads: boolean;
+  reloading: boolean;
   vehicleId: string | null;
   hp: number;
   maxHp: number;
@@ -94,6 +99,7 @@ export interface ProcessShotInput {
   weaponId: ServerWeaponId;
   muzzle?: { x: number; y: number; z: number };
   end?: { x: number; y: number; z: number };
+  velocity?: { x: number; y: number; z: number };
   hits?: ShotHitInput[];
 }
 
@@ -120,6 +126,7 @@ export interface ProcessShotResult {
   weaponId: ServerWeaponId;
   muzzle: { x: number; y: number; z: number };
   end: { x: number; y: number; z: number };
+  velocity?: { x: number; y: number; z: number };
   events: DamageEvent[];
   releasedVehicles: ServerVehicleState[];
   ctfEvents: CtfEvent[];
@@ -819,6 +826,8 @@ export class MultiplayerRoomManager {
       sliding: false,
       sprinting: false,
       superSprinting: false,
+      ads: false,
+      reloading: false,
       vehicleId: null,
       hp: maxHp,
       maxHp,
@@ -920,6 +929,8 @@ export class MultiplayerRoomManager {
     player.sliding = Boolean(patch.sliding);
     player.sprinting = Boolean(patch.sprinting);
     player.superSprinting = Boolean(patch.superSprinting);
+    player.ads = Boolean(patch.ads);
+    player.reloading = Boolean(patch.reloading);
 
     if (typeof patch.weaponId === 'string') {
       player.weaponId = normalizeWeaponId(patch.weaponId);
@@ -1130,12 +1141,20 @@ export class MultiplayerRoomManager {
     const fallbackPos = shooter ? { x: shooter.x, y: shooter.y + 1.4, z: shooter.z } : { x: 0, y: 1.4, z: 0 };
     const muzzle = sanitizeVec3(input.muzzle, fallbackPos);
     const end = sanitizeVec3(input.end, { x: muzzle.x, y: muzzle.y, z: muzzle.z - 20 });
+    let velocity: { x: number; y: number; z: number } | undefined;
+    if (weaponId === 'launcher' && input.velocity && typeof input.velocity === 'object') {
+      const vRaw = input.velocity as Record<string, unknown>;
+      const vx = clampCoord(vRaw.x, 0, -55, 55);
+      const vy = clampCoord(vRaw.y, 0, -55, 55);
+      const vz = clampCoord(vRaw.z, -38, -55, 55);
+      velocity = { x: vx, y: vy, z: vz };
+    }
 
     if (!room || !shooter) {
-      return { accepted: false, reason: 'player_not_in_room', weaponId, muzzle, end, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+      return { accepted: false, reason: 'player_not_in_room', weaponId, muzzle, end, velocity, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
     if (!shooter.alive || shooter.vehicleId) {
-      return { accepted: false, reason: 'shooter_unavailable', weaponId, muzzle, end, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+      return { accepted: false, reason: 'shooter_unavailable', weaponId, muzzle, end, velocity, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
 
     const spec = SERVER_WEAPONS[weaponId];
@@ -1202,6 +1221,7 @@ export class MultiplayerRoomManager {
       weaponId,
       muzzle,
       end,
+      velocity,
       events,
       releasedVehicles,
       ctfEvents,
@@ -1250,6 +1270,7 @@ export class MultiplayerRoomManager {
       const dist = Math.hypot(victim.x - cleanOrigin.x, victim.z - cleanOrigin.z);
       const rawDmg = computeServerExplosionDamage(dist, isSelf ? blastRadius * 0.65 : blastRadius, isSelf ? 32 : maxDamage);
       if (rawDmg <= 0) continue;
+      if (isExplosionBlocked(cleanOrigin, { x: victim.x, y: victim.y, z: victim.z }, MAP_COLLIDERS)) continue;
 
       victim.hp = Math.max(0, victim.hp - rawDmg);
       let killed = false;

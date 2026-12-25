@@ -16,6 +16,7 @@ import {
   buildRadarTower,
   buildRemotePlayerRig,
   buildRifleViewmodel,
+  buildRocketProjectileMesh,
   buildSandbagWall,
   buildShippingContainer,
   buildShotgunViewmodel,
@@ -50,6 +51,8 @@ import {
   getWaveConfig,
   groundHeightAt,
   hasLineOfSight,
+  isExplosionBlocked,
+  rayIntersectAABB,
   rayIntersectVehicleOBB,
   resolveCircleCollisions,
   resolveVehicleCollisions,
@@ -61,6 +64,12 @@ import {
   type ClassComputedStats,
   type VehicleObstacle,
 } from './rules';
+import {
+  computeHumanoidPose,
+  expDamp,
+  type HumanoidPose,
+  type HumanoidWeaponKind,
+} from './humanoidAnim';
 import { createTextureBundle, type TextureBundle } from './textures';
 import type {
   CameraMode,
@@ -135,6 +144,12 @@ interface EnemyEntity {
   burstLeft: number;
   burstCooldown: number;
   aggression: number;
+  aimPitch: number;
+  recoilKick: number;
+  fireStanceTimer: number;
+  moveSpeed: number;
+  strafeAngle: number;
+  idleSeed: number;
 }
 
 interface AllyEntity {
@@ -154,6 +169,12 @@ interface AllyEntity {
   flankSide: -1 | 1;
   flankDist: number;
   hitFlashTimer: number;
+  aimPitch: number;
+  recoilKick: number;
+  fireStanceTimer: number;
+  moveSpeed: number;
+  strafeAngle: number;
+  idleSeed: number;
 }
 
 interface RemotePlayerEntity {
@@ -177,6 +198,17 @@ interface RemotePlayerEntity {
   sliding: boolean;
   sprinting: boolean;
   superSprinting: boolean;
+  ads: boolean;
+  reloading: boolean;
+  recoilKick: number;
+  fireStanceTimer: number;
+  reloadProgress: number;
+  vx: number;
+  vz: number;
+  lastPacketAtMs: number;
+  moveSpeed: number;
+  strafeAngle: number;
+  idleSeed: number;
   vehicleId: string | null;
   hp: number;
   maxHp: number;
@@ -245,7 +277,7 @@ interface VehicleEntity {
 }
 
 interface GrenadeProjectile {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   x: number;
   y: number;
   z: number;
@@ -256,6 +288,7 @@ interface GrenadeProjectile {
   splashRadius: number;
   damage: number;
   isVisualOnly?: boolean;
+  shooterId?: string;
 }
 
 interface ParticleSlot {
@@ -466,6 +499,9 @@ export class FpsEngine {
   private walkAnimBlend = 0;
   private sprintAnimBlend = 0;
   private superSprintAnimBlend = 0;
+  private playerAnimRecoil = 0;
+  private playerMoveSpeed = 0;
+  private playerStrafeAngle = 0;
   private hitstopTimer = 0;
   private trauma = 0;
   private pointerLocked = false;
@@ -1620,10 +1656,23 @@ export class FpsEngine {
       rig.root.rotation.set(0, 0, 0);
       rig.bodyPivot.position.set(0, 0, 0);
       rig.bodyPivot.rotation.set(0, 0, 0);
+      rig.torsoGroup.position.set(0, 0.88, 0);
+      rig.torsoGroup.rotation.set(0, 0, 0);
+      rig.headGroup.rotation.set(0, 0, 0);
+      rig.leftLeg.position.y = 0.88;
+      rig.rightLeg.position.y = 0.88;
       rig.leftLeg.rotation.set(0, 0, 0);
       rig.rightLeg.rotation.set(0, 0, 0);
       rig.leftKnee.rotation.set(0, 0, 0);
       rig.rightKnee.rotation.set(0, 0, 0);
+      rig.leftAnkle.rotation.set(0, 0, 0);
+      rig.rightAnkle.rotation.set(0, 0, 0);
+      rig.rightShoulder.rotation.set(0, 0, 0);
+      rig.rightElbow.rotation.set(0, 0, 0);
+      rig.leftShoulder.rotation.set(0, 0, 0);
+      rig.leftElbow.rotation.set(0, 0, 0);
+      rig.gunPivot.position.set(-0.18, 0.49, 0.41);
+      rig.gunPivot.rotation.set(0, 0, 0);
       rig.telegraphMat.opacity = 0;
       rig.visorMat.emissiveIntensity = rig.isBoss ? 1.85 : 1.1;
       for (let i = 0; i < rig.flashMaterials.length; i++) {
@@ -1778,32 +1827,61 @@ export class FpsEngine {
         if (!this.multiplayerMode || msg.shooterId === this.localPlayerId) return;
         if (!msg.muzzle || !msg.end) return;
         const start = this._v1.set(msg.muzzle.x, msg.muzzle.y, msg.muzzle.z);
+        const shooter = this.remotePlayers.get(msg.shooterId);
+        if (shooter) {
+          if (shooter.weaponId !== msg.weaponId) {
+            shooter.weaponId = msg.weaponId;
+            shooter.rig.setWeaponVariant(msg.weaponId);
+          }
+          shooter.recoilKick = Math.min(1.2, shooter.recoilKick + (msg.weaponId === 'sniper' || msg.weaponId === 'launcher' ? 1.15 : 0.92));
+          shooter.fireStanceTimer = 0.85;
+          if (shooter.alive && !shooter.vehicleId && shooter.rig.root.visible) {
+            shooter.rig.root.updateMatrixWorld(true);
+            shooter.rig.muzzleNode.getWorldPosition(start);
+          }
+        }
         const end = this._v2.set(msg.end.x, msg.end.y, msg.end.z);
         if (msg.weaponId === 'launcher') {
           if (this.projectiles.length >= 16) {
             const oldest = this.projectiles.shift();
             if (oldest) this.scene.remove(oldest.mesh);
           }
-          const dir = this._v3.subVectors(end, start);
-          if (dir.lengthSq() > 0.0001) dir.normalize();
-          else dir.set(0, 0, -1);
-          const mesh = new THREE.Mesh(this.grenadeGeo, this.grenadeMat);
+          let vx = 0;
+          let vy = 0;
+          let vz = 0;
+          if (msg.velocity && Number.isFinite(msg.velocity.x) && Number.isFinite(msg.velocity.y) && Number.isFinite(msg.velocity.z)) {
+            vx = msg.velocity.x;
+            vy = msg.velocity.y;
+            vz = msg.velocity.z;
+          } else {
+            const dir = this._v3.subVectors(end, start);
+            if (dir.lengthSq() > 0.0001) dir.normalize();
+            else dir.set(0, 0, -1);
+            vx = dir.x * 38;
+            vy = dir.y * 38 + 2.2;
+            vz = dir.z * 38;
+          }
+          const mesh = buildRocketProjectileMesh();
           mesh.position.copy(start);
+          mesh.lookAt(start.x + vx, start.y + vy, start.z + vz);
           this.scene.add(mesh);
           this.projectiles.push({
             mesh,
             x: start.x,
             y: start.y,
             z: start.z,
-            vx: dir.x * 40,
-            vy: dir.y * 40 + 2.4,
-            vz: dir.z * 40,
+            vx,
+            vy,
+            vz,
             life: 3.5,
-            splashRadius: 7.2,
+            splashRadius: 7.4,
             damage: 0,
             isVisualOnly: true,
+            shooterId: msg.shooterId,
           });
-          this.spawnParticles(start.x, start.y, start.z, 6, 3.2, 0xffaa44, 0.055, 0.24, 2);
+          // Unmistakable backblast & launch flash on opponent RPG!
+          this.spawnParticles(start.x, start.y, start.z, 10, 4.2, 0xffaa44, 0.09, 0.28, 2);
+          this.spawnParticles(start.x, start.y, start.z, 8, 3.0, 0xd8cfc0, 0.14, 0.45, 0.8);
         } else {
           const color = msg.weaponId === 'sniper' ? 0x9ceeff : 0xffaa44;
           this.spawnTracer(start, end, color, msg.weaponId === 'sniper' ? 0.14 : 0.08);
@@ -1816,6 +1894,15 @@ export class FpsEngine {
         const ox = msg.origin.x;
         const oy = msg.origin.y;
         const oz = msg.origin.z;
+        // Remove matching remote rocket immediately so it never flies past its own blast!
+        for (let i = this.projectiles.length - 1; i >= 0; i--) {
+          const pr = this.projectiles[i];
+          if (pr.isVisualOnly && (pr.shooterId === msg.shooterId || Math.hypot(pr.x - ox, pr.z - oz) < 9)) {
+            this.scene.remove(pr.mesh);
+            this.projectiles.splice(i, 1);
+            break;
+          }
+        }
         this.spawnExplosionVfx(ox, oy, oz);
         this.audio.playRemoteExplosion(ox, oy, oz);
         const dist = Math.hypot(ox - this.playerX, oz - this.playerZ);
@@ -1939,6 +2026,7 @@ export class FpsEngine {
       const rig = buildRemotePlayerRig(this.tex, cls, !this.isSoftwareGl, p.name, p.hp, p.maxHp);
       setOperatorTeamColor(rig, this.multiplayerModeKind === 'ctf' ? p.team : null, cls.accent);
       setOperatorCarriedFlag(rig, carriedFlag);
+      rig.setWeaponVariant(p.weaponId);
       rig.updateBadge(p.name, p.hp, p.maxHp, badgeAccent);
       rig.root.position.set(p.x, p.y, p.z);
       rig.root.rotation.y = p.yaw;
@@ -1965,6 +2053,17 @@ export class FpsEngine {
         sliding: p.sliding,
         sprinting: p.sprinting,
         superSprinting: p.superSprinting,
+        ads: Boolean(p.ads),
+        reloading: Boolean(p.reloading),
+        recoilKick: 0,
+        fireStanceTimer: 0,
+        reloadProgress: 0,
+        vx: 0,
+        vz: 0,
+        lastPacketAtMs: performance.now(),
+        moveSpeed: 0,
+        strafeAngle: 0,
+        idleSeed: Math.random() * 10,
         vehicleId: p.vehicleId ?? null,
         hp: p.hp,
         maxHp: p.maxHp,
@@ -1983,26 +2082,42 @@ export class FpsEngine {
       return;
     }
 
+    const nowMs = performance.now();
+    const pktDt = Math.max(0.016, Math.min(0.25, (nowMs - rp.lastPacketAtMs) / 1000));
+    const dxPkt = p.x - rp.targetX;
+    const dzPkt = p.z - rp.targetZ;
     const teamChanged = rp.team !== p.team;
+    const weaponChanged = rp.weaponId !== p.weaponId;
     rp.name = p.name;
     rp.team = p.team;
     rp.weaponId = p.weaponId;
+    if (weaponChanged) {
+      rp.rig.setWeaponVariant(p.weaponId);
+    }
     rp.targetX = p.x;
     rp.targetY = p.y;
     rp.targetZ = p.z;
     rp.targetYaw = p.yaw;
     rp.targetPitch = p.pitch;
-    if (snapImmediate) {
+    rp.lastPacketAtMs = nowMs;
+    if (snapImmediate || Math.hypot(dxPkt, dzPkt) > 4.0) {
       rp.x = p.x;
       rp.y = p.y;
       rp.z = p.z;
       rp.yaw = p.yaw;
       rp.pitch = p.pitch;
+      rp.vx = 0;
+      rp.vz = 0;
+    } else {
+      rp.vx = THREE.MathUtils.clamp(dxPkt / pktDt, -10, 10);
+      rp.vz = THREE.MathUtils.clamp(dzPkt / pktDt, -10, 10);
     }
     rp.crouching = p.crouching;
     rp.sliding = p.sliding;
     rp.sprinting = p.sprinting;
     rp.superSprinting = p.superSprinting;
+    rp.ads = Boolean(p.ads);
+    rp.reloading = Boolean(p.reloading);
     rp.vehicleId = p.vehicleId ?? null;
     rp.hp = p.hp;
     rp.maxHp = p.maxHp;
@@ -2088,7 +2203,77 @@ export class FpsEngine {
     this.emitHud(true);
   }
 
+  private applyHumanoidPose(
+    torsoGroup: THREE.Group,
+    headGroup: THREE.Group,
+    leftHip: THREE.Object3D,
+    rightHip: THREE.Object3D,
+    leftKnee: THREE.Object3D,
+    rightKnee: THREE.Object3D,
+    leftAnkle: THREE.Group,
+    rightAnkle: THREE.Group,
+    rightShoulder: THREE.Group,
+    rightElbow: THREE.Group,
+    leftShoulder: THREE.Group,
+    leftElbow: THREE.Group,
+    weaponPivot: THREE.Group,
+    pose: HumanoidPose,
+    dt: number,
+    rate = 16,
+    widthScale = 1
+  ) {
+    const legRate = rate;
+    const armRate = rate + 4;
+    const hipY = expDamp(torsoGroup.position.y, pose.torsoY, legRate, dt);
+    torsoGroup.position.y = hipY;
+    leftHip.position.y = hipY;
+    rightHip.position.y = hipY;
+
+    torsoGroup.rotation.x = expDamp(torsoGroup.rotation.x, pose.torsoRotX, legRate, dt);
+    torsoGroup.rotation.y = expDamp(torsoGroup.rotation.y, pose.torsoRotY, legRate, dt);
+    torsoGroup.rotation.z = expDamp(torsoGroup.rotation.z, pose.torsoRotZ, legRate, dt);
+
+    headGroup.rotation.x = expDamp(headGroup.rotation.x, pose.headRotX, armRate, dt);
+    headGroup.rotation.y = expDamp(headGroup.rotation.y, pose.headRotY, armRate, dt);
+    headGroup.rotation.z = expDamp(headGroup.rotation.z, pose.headRotZ, armRate, dt);
+
+    leftHip.rotation.x = expDamp(leftHip.rotation.x, pose.leftHipX, legRate, dt);
+    rightHip.rotation.x = expDamp(rightHip.rotation.x, pose.rightHipX, legRate, dt);
+    leftHip.rotation.z = expDamp(leftHip.rotation.z, pose.leftHipZ, legRate, dt);
+    rightHip.rotation.z = expDamp(rightHip.rotation.z, pose.rightHipZ, legRate, dt);
+    leftKnee.rotation.x = Math.max(0, expDamp(leftKnee.rotation.x, Math.max(0, pose.leftKneeX), legRate, dt));
+    rightKnee.rotation.x = Math.max(0, expDamp(rightKnee.rotation.x, Math.max(0, pose.rightKneeX), legRate, dt));
+    leftAnkle.rotation.x = expDamp(leftAnkle.rotation.x, pose.leftAnkleX, legRate, dt);
+    rightAnkle.rotation.x = expDamp(rightAnkle.rotation.x, pose.rightAnkleX, legRate, dt);
+
+    weaponPivot.position.x = expDamp(weaponPivot.position.x, pose.weaponPosX * widthScale, armRate, dt);
+    weaponPivot.position.y = expDamp(weaponPivot.position.y, pose.weaponPosY, armRate, dt);
+    weaponPivot.position.z = expDamp(weaponPivot.position.z, pose.weaponPosZ, armRate + 4, dt);
+    weaponPivot.rotation.x = expDamp(weaponPivot.rotation.x, pose.weaponRotX, armRate + 4, dt);
+    weaponPivot.rotation.y = expDamp(weaponPivot.rotation.y, pose.weaponRotY, armRate, dt);
+    weaponPivot.rotation.z = expDamp(weaponPivot.rotation.z, pose.weaponRotZ, armRate, dt);
+
+    rightShoulder.rotation.x = expDamp(rightShoulder.rotation.x, pose.rightShoulderX, armRate, dt);
+    rightShoulder.rotation.y = expDamp(rightShoulder.rotation.y, pose.rightShoulderY, armRate, dt);
+    rightShoulder.rotation.z = expDamp(rightShoulder.rotation.z, pose.rightShoulderZ, armRate, dt);
+    rightElbow.rotation.x = expDamp(rightElbow.rotation.x, pose.rightElbowX, armRate, dt);
+    rightElbow.rotation.z = expDamp(rightElbow.rotation.z, pose.rightElbowZ, armRate, dt);
+
+    leftShoulder.rotation.x = expDamp(leftShoulder.rotation.x, pose.leftShoulderX, armRate, dt);
+    leftShoulder.rotation.y = expDamp(leftShoulder.rotation.y, pose.leftShoulderY, armRate, dt);
+    leftShoulder.rotation.z = expDamp(leftShoulder.rotation.z, pose.leftShoulderZ, armRate, dt);
+    leftElbow.rotation.x = expDamp(leftElbow.rotation.x, pose.leftElbowX, armRate, dt);
+    leftElbow.rotation.z = expDamp(leftElbow.rotation.z, pose.leftElbowZ, armRate, dt);
+  }
+
+  private mapWeaponToAnimKind(wId: WeaponId): HumanoidWeaponKind {
+    if (wId === 'sniper') return 'sniper';
+    if (wId === 'launcher') return 'heavy_cannon';
+    return 'rifle';
+  }
+
   private updateRemotePlayers(dt: number) {
+    const nowMs = performance.now();
     for (const rp of this.remotePlayers.values()) {
       if (rp.hitFlashTimer > 0) {
         rp.hitFlashTimer -= dt;
@@ -2109,11 +2294,24 @@ export class FpsEngine {
 
       const prevX = rp.x;
       const prevZ = rp.z;
-      rp.x = damp(rp.x, rp.targetX, 16, dt);
+      const extrap = Math.min(0.08, Math.max(0, (nowMs - rp.lastPacketAtMs) / 1000));
+      const speedEst = Math.hypot(rp.vx, rp.vz);
+      const goalX = speedEst < 9.5 ? rp.targetX + rp.vx * extrap : rp.targetX;
+      const goalZ = speedEst < 9.5 ? rp.targetZ + rp.vz * extrap : rp.targetZ;
+
+      rp.x = damp(rp.x, goalX, 16, dt);
       rp.y = damp(rp.y, rp.targetY, 16, dt);
-      rp.z = damp(rp.z, rp.targetZ, 16, dt);
+      rp.z = damp(rp.z, goalZ, 16, dt);
       const yawDiff = Math.atan2(Math.sin(rp.targetYaw - rp.yaw), Math.cos(rp.targetYaw - rp.yaw));
       rp.yaw += yawDiff * (1 - Math.exp(-16 * dt));
+      rp.pitch = damp(rp.pitch, rp.targetPitch, 16, dt);
+      rp.recoilKick = expDamp(rp.recoilKick, 0, 14, dt);
+      if (rp.fireStanceTimer > 0) rp.fireStanceTimer = Math.max(0, rp.fireStanceTimer - dt);
+      if (rp.reloading) {
+        rp.reloadProgress = (rp.reloadProgress + dt * 0.62) % 1;
+      } else {
+        rp.reloadProgress = expDamp(rp.reloadProgress, 0, 12, dt);
+      }
 
       if (rp.vehicleId) {
         rp.rig.root.visible = false;
@@ -2122,16 +2320,28 @@ export class FpsEngine {
       }
 
       rp.rig.root.visible = true;
-      const step = Math.hypot(rp.x - prevX, rp.z - prevZ);
-      const moving = step > 0.004;
+      const dxStep = rp.x - prevX;
+      const dzStep = rp.z - prevZ;
+      const step = Math.hypot(dxStep, dzStep);
+      const instSpeed = dt > 0.0001 ? Math.min(10, step / dt) : 0;
+      rp.moveSpeed = expDamp(rp.moveSpeed, instSpeed, 12, dt);
+      const moving = rp.moveSpeed > 0.22;
       if (moving && !rp.sliding) {
-        rp.stridePhase += step * 2.55;
+        rp.stridePhase += step * 2.65;
         rp.footstepDistAccum += step;
         const stepThresh = rp.superSprinting ? 1.35 : rp.sprinting ? 1.55 : 1.82;
         if (rp.footstepDistAccum >= stepThresh) {
           rp.footstepDistAccum = 0;
           this.audio.playRemoteFootstep(rp.x, rp.y + 0.1, rp.z, rp.sprinting, rp.superSprinting);
         }
+        // Compute local strafe angle relative to facing (-Z for remote operator outer root)
+        const fwdX = -Math.sin(rp.yaw);
+        const fwdZ = -Math.cos(rp.yaw);
+        const rightX = Math.cos(rp.yaw);
+        const rightZ = -Math.sin(rp.yaw);
+        const vFwd = dxStep * fwdX + dzStep * fwdZ;
+        const vRight = dxStep * rightX + dzStep * rightZ;
+        rp.strafeAngle = Math.atan2(vRight, Math.max(0.0001, Math.abs(vFwd)));
       } else {
         rp.footstepDistAccum = 0;
       }
@@ -2139,35 +2349,42 @@ export class FpsEngine {
       rp.rig.root.position.set(rp.x, rp.y, rp.z);
       rp.rig.root.rotation.y = rp.yaw;
 
-      const legAmp = moving ? 0.62 * (rp.superSprinting ? 1.35 : rp.sprinting ? 1.18 : 1) : 0;
-      rp.rig.leftHip.rotation.x = rp.sliding ? -1.12 : damp(rp.rig.leftHip.rotation.x, Math.sin(rp.stridePhase) * legAmp, 14, dt);
-      rp.rig.rightHip.rotation.x = rp.sliding ? 0.38 : damp(rp.rig.rightHip.rotation.x, -Math.sin(rp.stridePhase) * legAmp, 14, dt);
-      rp.rig.leftKnee.rotation.x = rp.sliding
-        ? 0.16
-        : damp(rp.rig.leftKnee.rotation.x, (moving ? Math.max(0, Math.sin(rp.stridePhase)) * 0.58 : 0) + (rp.crouching ? 0.5 : 0), 14, dt);
-      rp.rig.rightKnee.rotation.x = rp.sliding
-        ? 1.15
-        : damp(rp.rig.rightKnee.rotation.x, (moving ? Math.max(0, -Math.sin(rp.stridePhase)) * 0.58 : 0) + (rp.crouching ? 0.5 : 0), 14, dt);
-      rp.rig.torsoGroup.position.y = rp.sliding ? 0.54 : rp.crouching ? 0.7 : 0.88;
-      rp.rig.torsoGroup.rotation.x = rp.sliding ? -0.42 : rp.superSprinting ? 0.24 : rp.sprinting ? 0.14 : 0;
+      const pose = computeHumanoidPose({
+        time: this.totalTime,
+        stridePhase: rp.stridePhase,
+        moveSpeed: rp.moveSpeed,
+        strafeAngle: rp.strafeAngle,
+        pitch: rp.pitch,
+        crouching: rp.crouching,
+        sliding: rp.sliding,
+        sprinting: rp.sprinting,
+        superSprinting: rp.superSprinting,
+        ads: rp.ads,
+        firing: rp.fireStanceTimer > 0,
+        reloadProgress: rp.reloading ? rp.reloadProgress : 0,
+        recoilKick: rp.recoilKick,
+        weaponKind: this.mapWeaponToAnimKind(rp.weaponId),
+        idleSeed: rp.idleSeed,
+      });
 
-      const tac = rp.superSprinting && moving && !rp.sliding ? 1 : 0;
-      const normalSprint = rp.sprinting && moving && !rp.sliding && tac === 0 ? 1 : 0;
-      const armSwing = Math.sin(rp.stridePhase) * 0.82 * tac;
-      rp.rig.weaponPivot.position.x = damp(rp.rig.weaponPivot.position.x, -0.18 + normalSprint * 0.12 - tac * 0.21, 16, dt);
-      rp.rig.weaponPivot.position.y = damp(rp.rig.weaponPivot.position.y, 0.36 - normalSprint * 0.02 + tac * 0.44, 16, dt);
-      rp.rig.weaponPivot.position.z = damp(rp.rig.weaponPivot.position.z, 0.42 + normalSprint * 0.03 - tac * 0.22, 16, dt);
-      rp.rig.weaponPivot.rotation.x = damp(rp.rig.weaponPivot.rotation.x, normalSprint * -0.22 - tac * 1.48, 16, dt);
-      rp.rig.weaponPivot.rotation.y = damp(rp.rig.weaponPivot.rotation.y, normalSprint * 0.56 + tac * 0.16, 16, dt);
-      rp.rig.weaponPivot.rotation.z = damp(rp.rig.weaponPivot.rotation.z, normalSprint * 0.22 - tac * 0.24, 16, dt);
-
-      rp.rig.rightShoulder.rotation.x = damp(rp.rig.rightShoulder.rotation.x, -0.56 + normalSprint * 0.08 + tac * 0.92, 16, dt);
-      rp.rig.rightShoulder.rotation.z = damp(rp.rig.rightShoulder.rotation.z, 0.14 + normalSprint * 0.06 - tac * 0.56, 16, dt);
-      rp.rig.rightElbow.rotation.x = damp(rp.rig.rightElbow.rotation.x, -0.98 - normalSprint * 0.12 - tac * 1.32, 16, dt);
-      rp.rig.leftShoulder.rotation.x = damp(rp.rig.leftShoulder.rotation.x, -0.74 * (1 - tac) + normalSprint * 0.12 - 0.08 * tac + armSwing, 16, dt);
-      rp.rig.leftShoulder.rotation.y = damp(rp.rig.leftShoulder.rotation.y, -0.36 * (1 - tac) + normalSprint * 0.28, 16, dt);
-      rp.rig.leftShoulder.rotation.z = damp(rp.rig.leftShoulder.rotation.z, -0.44 * (1 - tac) + 0.16 * tac, 16, dt);
-      rp.rig.leftElbow.rotation.x = damp(rp.rig.leftElbow.rotation.x, -0.72 * (1 - tac) - 0.34 * tac, 16, dt);
+      this.applyHumanoidPose(
+        rp.rig.torsoGroup,
+        rp.rig.headGroup,
+        rp.rig.leftHip,
+        rp.rig.rightHip,
+        rp.rig.leftKnee,
+        rp.rig.rightKnee,
+        rp.rig.leftAnkle,
+        rp.rig.rightAnkle,
+        rp.rig.rightShoulder,
+        rp.rig.rightElbow,
+        rp.rig.leftShoulder,
+        rp.rig.leftElbow,
+        rp.rig.weaponPivot,
+        pose,
+        dt,
+        16
+      );
     }
   }
 
@@ -2190,12 +2407,24 @@ export class FpsEngine {
         a.fireCooldown = 0.4 + s.variant * 0.25;
         a.burstLeft = 0;
         a.hitFlashTimer = 0;
+        a.aimPitch = 0;
+        a.recoilKick = 0;
+        a.fireStanceTimer = 0;
+        a.moveSpeed = 0;
+        a.strafeAngle = 0;
         a.rig.root.position.set(s.x, 0, s.z);
         a.rig.root.rotation.set(0, Math.PI, 0);
+        a.rig.torsoGroup.position.set(0, 0.88, 0);
+        a.rig.torsoGroup.rotation.set(0, 0, 0);
+        a.rig.headGroup.rotation.set(0, 0, 0);
+        a.rig.leftLeg.position.y = 0.88;
+        a.rig.rightLeg.position.y = 0.88;
         a.rig.leftLeg.rotation.set(0, 0, 0);
         a.rig.rightLeg.rotation.set(0, 0, 0);
         a.rig.leftKnee.rotation.set(0, 0, 0);
         a.rig.rightKnee.rotation.set(0, 0, 0);
+        a.rig.leftAnkle.rotation.set(0, 0, 0);
+        a.rig.rightAnkle.rotation.set(0, 0, 0);
         a.rig.root.visible = true;
       }
       return;
@@ -2223,6 +2452,12 @@ export class FpsEngine {
         flankSide: s.flankSide,
         flankDist: s.flankDist,
         hitFlashTimer: 0,
+        aimPitch: 0,
+        recoilKick: 0,
+        fireStanceTimer: 0,
+        moveSpeed: 0,
+        strafeAngle: 0,
+        idleSeed: Math.random() * 10,
       });
     }
   }
@@ -2314,6 +2549,12 @@ export class FpsEngine {
         burstLeft: 0,
         burstCooldown: 0,
         aggression: cfg.aggressionMult,
+        aimPitch: 0,
+        recoilKick: 0,
+        fireStanceTimer: 0,
+        moveSpeed: 0,
+        strafeAngle: 0,
+        idleSeed: idx * 2.13 + waveNum * 0.7,
       });
     });
 
@@ -2538,6 +2779,8 @@ export class FpsEngine {
             sliding: this.isSliding,
             sprinting: this.sprinting,
             superSprinting: this.superSprinting,
+            ads: this.ads,
+            reloading: this.reloadTimer > 0,
             weaponId: this.weaponId,
           },
           true
@@ -2920,9 +3163,29 @@ export class FpsEngine {
     });
     if (this.sharedMuzzleLight) this.sharedMuzzleLight.intensity = 0;
     this.activeVm = this.viewmodels[id];
+    this.operatorRig?.setWeaponVariant(id);
 
     if (!silent) {
       this.audio.playClick(0.11, id === 'shotgun' || id === 'launcher' ? 560 : 980);
+      if (this.multiplayerMode) {
+        this.mpClient.sendState(
+          {
+            x: this.playerX,
+            y: this.playerY,
+            z: this.playerZ,
+            yaw: this.playerYaw,
+            pitch: this.playerPitch,
+            crouching: this.crouching,
+            sliding: this.isSliding,
+            sprinting: this.sprinting,
+            superSprinting: this.superSprinting,
+            ads: this.ads,
+            reloading: this.reloadTimer > 0,
+            weaponId: this.weaponId,
+          },
+          true
+        );
+      }
       this.emitHud(true);
     }
   }
@@ -2994,6 +3257,7 @@ export class FpsEngine {
     this.sharedMuzzleLight.intensity = this.weaponId === 'shotgun' || this.weaponId === 'launcher' ? 5.6 : 3.2;
 
     this.recoilKick = this.weaponId === 'shotgun' || this.weaponId === 'launcher' ? 0.145 : this.weaponId === 'sniper' ? 0.13 : 0.062;
+    this.playerAnimRecoil = this.weaponId === 'shotgun' || this.weaponId === 'launcher' ? 1.2 : this.weaponId === 'sniper' ? 1.15 : 0.88;
     this.recoilClimb = Math.min(0.18, this.recoilClimb + spec.recoilPitch);
     this.playerYaw += (Math.random() - 0.5) * spec.recoilYaw * 2;
     this.trauma = Math.min(1, this.trauma + spec.shake * 0.65);
@@ -3025,17 +3289,21 @@ export class FpsEngine {
         if (oldest) this.scene.remove(oldest.mesh);
       }
       const dir = this._v1.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-      const mesh = new THREE.Mesh(this.grenadeGeo, this.grenadeMat);
+      const vx = dir.x * 38;
+      const vy = dir.y * 38 + 2.2;
+      const vz = dir.z * 38;
+      const mesh = buildRocketProjectileMesh();
       mesh.position.copy(muzzleWorld);
+      mesh.lookAt(muzzleWorld.x + vx, muzzleWorld.y + vy, muzzleWorld.z + vz);
       this.scene.add(mesh);
       this.projectiles.push({
         mesh,
         x: muzzleWorld.x,
         y: muzzleWorld.y,
         z: muzzleWorld.z,
-        vx: dir.x * 40,
-        vy: dir.y * 40 + 2.4,
-        vz: dir.z * 40,
+        vx,
+        vy,
+        vz,
         life: 3.5,
         splashRadius: spec.splashRadius ?? 7.4,
         damage: spec.damage,
@@ -3045,10 +3313,11 @@ export class FpsEngine {
           weaponId: this.weaponId,
           muzzle: { x: muzzleWorld.x, y: muzzleWorld.y, z: muzzleWorld.z },
           end: {
-            x: muzzleWorld.x + dir.x * 40,
-            y: muzzleWorld.y + dir.y * 40,
-            z: muzzleWorld.z + dir.z * 40,
+            x: muzzleWorld.x + dir.x * 38,
+            y: muzzleWorld.y + dir.y * 38,
+            z: muzzleWorld.z + dir.z * 38,
           },
+          velocity: { x: vx, y: vy, z: vz },
           hits: [],
         });
       }
@@ -3210,14 +3479,15 @@ export class FpsEngine {
     this.trauma = Math.min(1, this.trauma + 0.85);
     this.spawnExplosionVfx(x, y, z);
 
+    const blastOrigin = { x, y, z };
     if (this.multiplayerMode) {
-      this.mpClient.sendExplosion({ x, y, z });
+      this.mpClient.sendExplosion(blastOrigin);
     } else {
       for (const e of this.enemies) {
         if (e.state === 'dead') continue;
         const d = Math.hypot(e.x - x, e.z - z);
         const dmg = Math.round(computeExplosionDamage(d, radius, maxDamage) * this.classStats.splashMult);
-        if (dmg > 0) {
+        if (dmg > 0 && !isExplosionBlocked(blastOrigin, { x: e.x, y: e.y, z: e.z }, MAP_COLLIDERS)) {
           const dx = (e.x - x) / (d || 1);
           const dz = (e.z - z) / (d || 1);
           this.damageEnemy(e, dmg, false, true, this._v1.set(dx, 0.3, dz));
@@ -3227,7 +3497,7 @@ export class FpsEngine {
 
     for (const other of this.barrels) {
       if (other.exploded) continue;
-      if (Math.hypot(other.x - x, other.z - z) < radius * 0.8) {
+      if (Math.hypot(other.x - x, other.z - z) < radius * 0.8 && !isExplosionBlocked(blastOrigin, { x: other.x, y: 0, z: other.z }, MAP_COLLIDERS)) {
         other.hp = 0;
         const tid = window.setTimeout(() => {
           this.pendingTimeouts.delete(tid);
@@ -3240,7 +3510,9 @@ export class FpsEngine {
     if (!this.multiplayerMode) {
       const pd = Math.hypot(this.playerX - x, this.playerZ - z);
       const pDmg = computeExplosionDamage(pd, radius * 0.65, selfMax);
-      if (pDmg > 0) this.applyPlayerDamage(pDmg);
+      if (pDmg > 0 && !isExplosionBlocked(blastOrigin, { x: this.playerX, y: this.playerY, z: this.playerZ }, MAP_COLLIDERS)) {
+        this.applyPlayerDamage(pDmg);
+      }
     }
   }
 
@@ -3750,41 +4022,51 @@ export class FpsEngine {
         );
       }
 
-      // Animate Third-Person Operator Character Rig
+      // Animate Third-Person Operator Character Rig via shared biomechanical solver
       this.operatorRig.root.position.set(this.playerX, this.playerY, this.playerZ);
       this.operatorRig.root.rotation.y = this.playerYaw;
-      const stride = this.distanceMoved * 2.55;
-      const legAmp = 0.65 * this.walkAnimBlend * (this.superSprinting ? 1.38 : this.sprinting ? 1.2 : 1);
-      this.operatorRig.leftHip.rotation.x = this.isSliding ? -1.12 : Math.sin(stride) * legAmp;
-      this.operatorRig.rightHip.rotation.x = this.isSliding ? 0.38 : -Math.sin(stride) * legAmp;
-      this.operatorRig.leftKnee.rotation.x = this.isSliding ? 0.16 : Math.max(0, Math.sin(stride)) * 0.62 * this.walkAnimBlend + (this.crouching ? 0.52 : 0);
-      this.operatorRig.rightKnee.rotation.x = this.isSliding ? 1.15 : Math.max(0, -Math.sin(stride)) * 0.62 * this.walkAnimBlend + (this.crouching ? 0.52 : 0);
-      this.operatorRig.torsoGroup.position.y = this.isSliding ? 0.54 : this.crouching ? 0.7 : 0.88;
-      this.operatorRig.torsoGroup.rotation.x = this.isSliding ? -0.42 : this.superSprinting ? 0.24 : this.sprinting ? 0.14 : 0;
-      const blockedPose = this.ads || this.reloadTimer > 0 || this.isSliding || this.fireStanceTimer > 0;
-      const tac = blockedPose ? 0 : this.superSprintAnimBlend;
-      const normalSprint = blockedPose ? 0 : Math.max(0, this.sprintAnimBlend * (1 - tac));
-      const armSwing = Math.sin(stride) * 0.82 * tac;
-      const chestBob = Math.sin(stride) * 0.04 * normalSprint;
-
-      // Normal sprint (Shift): two-handed diagonal across-chest tactical carry; Super-sprint (2xShift): one-handed vertical right-shoulder carry
-      this.operatorRig.weaponPivot.position.x = damp(this.operatorRig.weaponPivot.position.x, -0.18 + normalSprint * 0.12 - tac * 0.21, 18, dt);
-      this.operatorRig.weaponPivot.position.y = damp(this.operatorRig.weaponPivot.position.y, 0.36 - normalSprint * 0.02 + chestBob + tac * 0.44, 18, dt);
-      this.operatorRig.weaponPivot.position.z = damp(this.operatorRig.weaponPivot.position.z, 0.42 + normalSprint * 0.03 - tac * 0.22, 18, dt);
-      this.operatorRig.weaponPivot.rotation.x = damp(this.operatorRig.weaponPivot.rotation.x, normalSprint * -0.22 - tac * 1.48, 18, dt);
-      this.operatorRig.weaponPivot.rotation.y = damp(this.operatorRig.weaponPivot.rotation.y, normalSprint * 0.56 + tac * 0.16, 18, dt);
-      this.operatorRig.weaponPivot.rotation.z = damp(this.operatorRig.weaponPivot.rotation.z, normalSprint * 0.22 - tac * 0.24, 18, dt);
-
-      this.operatorRig.rightShoulder.rotation.x = damp(this.operatorRig.rightShoulder.rotation.x, -0.56 + normalSprint * 0.08 + tac * 0.92, 18, dt);
-      this.operatorRig.rightShoulder.rotation.z = damp(this.operatorRig.rightShoulder.rotation.z, 0.14 + normalSprint * 0.06 - tac * 0.56, 18, dt);
-      this.operatorRig.rightElbow.rotation.x = damp(this.operatorRig.rightElbow.rotation.x, -0.98 - normalSprint * 0.12 - tac * 1.32, 18, dt);
-      this.operatorRig.rightElbow.rotation.z = damp(this.operatorRig.rightElbow.rotation.z, 0.08 + tac * 0.22, 18, dt);
-
-      this.operatorRig.leftShoulder.rotation.x = damp(this.operatorRig.leftShoulder.rotation.x, -0.74 * (1 - tac) + normalSprint * 0.12 - 0.08 * tac + armSwing, 18, dt);
-      this.operatorRig.leftShoulder.rotation.y = damp(this.operatorRig.leftShoulder.rotation.y, -0.36 * (1 - tac) + normalSprint * 0.28, 18, dt);
-      this.operatorRig.leftShoulder.rotation.z = damp(this.operatorRig.leftShoulder.rotation.z, -0.44 * (1 - tac) + 0.16 * tac, 18, dt);
-      this.operatorRig.leftElbow.rotation.x = damp(this.operatorRig.leftElbow.rotation.x, -0.72 * (1 - tac) - (0.34 + Math.max(0, -armSwing) * 0.35) * tac, 18, dt);
-      this.operatorRig.leftElbow.rotation.z = damp(this.operatorRig.leftElbow.rotation.z, -0.18 * (1 - tac), 18, dt);
+      this.playerAnimRecoil = expDamp(this.playerAnimRecoil, 0, 14, dt);
+      const instSpd = dt > 0.0001 && !this.isSliding ? Math.min(10, moved / dt) : 0;
+      this.playerMoveSpeed = expDamp(this.playerMoveSpeed, instSpd, 14, dt);
+      if (moved > 0.002) {
+        this.playerStrafeAngle = Math.atan2(strafe, Math.max(0.001, Math.abs(forward)));
+      }
+      const reloadProgress3P = this.reloadTimer > 0 ? 1 - this.reloadTimer / spec.reloadTime : 0;
+      const opPose = computeHumanoidPose({
+        time: this.totalTime,
+        stridePhase: this.distanceMoved * 2.65,
+        moveSpeed: this.playerMoveSpeed,
+        strafeAngle: this.playerStrafeAngle,
+        pitch: this.playerPitch,
+        crouching: this.crouching,
+        sliding: this.isSliding,
+        sprinting: this.sprinting,
+        superSprinting: this.superSprinting,
+        ads: this.ads,
+        firing: this.fireStanceTimer > 0,
+        reloadProgress: reloadProgress3P,
+        recoilKick: this.playerAnimRecoil,
+        weaponKind: this.mapWeaponToAnimKind(this.weaponId),
+        idleSeed: 0.4,
+      });
+      this.applyHumanoidPose(
+        this.operatorRig.torsoGroup,
+        this.operatorRig.headGroup,
+        this.operatorRig.leftHip,
+        this.operatorRig.rightHip,
+        this.operatorRig.leftKnee,
+        this.operatorRig.rightKnee,
+        this.operatorRig.leftAnkle,
+        this.operatorRig.rightAnkle,
+        this.operatorRig.rightShoulder,
+        this.operatorRig.rightElbow,
+        this.operatorRig.leftShoulder,
+        this.operatorRig.leftElbow,
+        this.operatorRig.weaponPivot,
+        opPose,
+        dt,
+        18
+      );
       this.weaponAnchor.visible = false;
     } else {
       this.camera.position.set(this.playerX, this.playerY + this.eyeHeight + bobY - this.landDip, this.playerZ);
@@ -3796,7 +4078,7 @@ export class FpsEngine {
       );
       this.camera.quaternion.setFromEuler(this._euler);
 
-      // Animate visible First-Person Tactical Legs!
+      // Animate visible First-Person Tactical Legs (hip-flexed crouch matching 3P anatomy!)
       this.legsRig.root.position.set(this.playerX, this.playerY, this.playerZ);
       this.legsRig.root.rotation.y = this.playerYaw;
       if (this.isSliding) {
@@ -3806,12 +4088,15 @@ export class FpsEngine {
         this.legsRig.rightKnee.rotation.x = damp(this.legsRig.rightKnee.rotation.x, -1.22, 14, dt);
         this.legsRig.root.position.y = this.playerY - 0.34;
       } else {
-        const stride = this.distanceMoved * 2.55;
-        const legAmp = 0.62 * this.walkAnimBlend * (this.superSprinting ? 1.42 : this.sprinting ? 1.25 : 1);
-        this.legsRig.leftHip.rotation.x = damp(this.legsRig.leftHip.rotation.x, Math.sin(stride) * legAmp, 14, dt);
-        this.legsRig.rightHip.rotation.x = damp(this.legsRig.rightHip.rotation.x, -Math.sin(stride) * legAmp, 14, dt);
-        this.legsRig.leftKnee.rotation.x = damp(this.legsRig.leftKnee.rotation.x, Math.max(0, -Math.sin(stride)) * -0.55 * this.walkAnimBlend - (this.crouching ? 0.55 : 0), 14, dt);
-        this.legsRig.rightKnee.rotation.x = damp(this.legsRig.rightKnee.rotation.x, Math.max(0, Math.sin(stride)) * -0.55 * this.walkAnimBlend - (this.crouching ? 0.55 : 0), 14, dt);
+        const stride = this.distanceMoved * 2.65;
+        const legAmp = 0.54 * this.walkAnimBlend * (this.superSprinting ? 1.38 : this.sprinting ? 1.22 : 1);
+        const crouchHip = this.crouching ? 0.72 : 0;
+        const crouchKnee = this.crouching ? -1.18 : 0;
+        this.legsRig.leftHip.rotation.x = damp(this.legsRig.leftHip.rotation.x, Math.cos(stride) * legAmp + crouchHip, 14, dt);
+        this.legsRig.rightHip.rotation.x = damp(this.legsRig.rightHip.rotation.x, -Math.cos(stride) * legAmp + crouchHip, 14, dt);
+        this.legsRig.leftKnee.rotation.x = damp(this.legsRig.leftKnee.rotation.x, -Math.pow(Math.max(0, Math.sin(stride)), 1.3) * 0.78 * this.walkAnimBlend + crouchKnee, 14, dt);
+        this.legsRig.rightKnee.rotation.x = damp(this.legsRig.rightKnee.rotation.x, -Math.pow(Math.max(0, -Math.sin(stride)), 1.3) * 0.78 * this.walkAnimBlend + crouchKnee, 14, dt);
+        this.legsRig.root.position.y = damp(this.legsRig.root.position.y, this.playerY - (this.crouching ? 0.22 : 0), 14, dt);
       }
 
       // Hide viewmodel briefly while scoped with sniper optical reticle overlay
@@ -3972,18 +4257,56 @@ export class FpsEngine {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
       pr.life -= dt;
+      const prevX = pr.x;
+      const prevY = pr.y;
+      const prevZ = pr.z;
       pr.vy -= 14.5 * dt;
-      pr.x += pr.vx * dt;
-      pr.y += pr.vy * dt;
-      pr.z += pr.vz * dt;
-      pr.mesh.position.set(pr.x, pr.y, pr.z);
-      this.spawnParticles(pr.x, pr.y, pr.z, 1, 0.8, 0xd8cfc0, 0.09, 0.25, -0.5);
+      let nextX = prevX + pr.vx * dt;
+      let nextY = prevY + pr.vy * dt;
+      let nextZ = prevZ + pr.vz * dt;
 
-      let hit = pr.y <= groundHeightAt(pr.x, pr.z) + 0.14 || pr.life <= 0;
+      // Continuous swept wall raycast so fast RPG rockets never tunnel through or detonate INSIDE a wall!
+      let hit = pr.life <= 0;
+      const segDx = nextX - prevX;
+      const segDy = nextY - prevY;
+      const segDz = nextZ - prevZ;
+      const segLen = Math.hypot(segDx, segDy, segDz);
+      if (!hit && segLen > 0.001) {
+        const start = { x: prevX, y: prevY, z: prevZ };
+        const dir = { x: segDx / segLen, y: segDy / segLen, z: segDz / segLen };
+        let bestT = Infinity;
+        for (let ci = 0; ci < MAP_COLLIDERS.length; ci++) {
+          const t = rayIntersectAABB(start, dir, MAP_COLLIDERS[ci], segLen);
+          if (t !== null && t < bestT) bestT = t;
+        }
+        if (bestT < Infinity) {
+          const impactT = Math.max(0, bestT - 0.18);
+          nextX = prevX + dir.x * impactT;
+          nextY = prevY + dir.y * impactT;
+          nextZ = prevZ + dir.z * impactT;
+          hit = true;
+        }
+      }
+
+      if (!hit && nextY <= groundHeightAt(nextX, nextZ) + 0.14) {
+        nextY = groundHeightAt(nextX, nextZ) + 0.18;
+        hit = true;
+      }
+
+      pr.x = nextX;
+      pr.y = nextY;
+      pr.z = nextZ;
+      pr.mesh.position.set(pr.x, pr.y, pr.z);
+      // Orient rocket nose-first along velocity vector
+      pr.mesh.lookAt(pr.x + pr.vx, pr.y + pr.vy, pr.z + pr.vz);
+      // Bright visible smoke + orange flame exhaust trail on both shooter AND opponent screens!
+      this.spawnParticles(pr.x, pr.y, pr.z, 2, 1.1, 0xe0d8cc, 0.14, 0.48, -0.4);
+      this.spawnParticles(pr.x, pr.y, pr.z, 1, 0.7, 0xff9a2e, 0.08, 0.16, 0.4);
+
       if (!hit) {
         if (this.multiplayerMode) {
           for (const rp of this.remotePlayers.values()) {
-            if (!rp.alive) continue;
+            if (!rp.alive || rp.id === pr.shooterId) continue;
             if (Math.hypot(pr.x - rp.x, pr.z - rp.z) < 0.95 && pr.y < rp.y + 2.1) {
               hit = true;
               break;
@@ -3997,14 +4320,6 @@ export class FpsEngine {
               hit = true;
               break;
             }
-          }
-        }
-      }
-      if (!hit) {
-        for (const c of MAP_COLLIDERS) {
-          if (pr.x >= c.minX && pr.x <= c.maxX && pr.z >= c.minZ && pr.z <= c.maxZ && pr.y >= c.minY && pr.y <= c.maxY) {
-            hit = true;
-            break;
           }
         }
       }
@@ -4081,9 +4396,21 @@ export class FpsEngine {
       const dx = this.playerX - e.x;
       const dz = this.playerZ - e.z;
       const dist = Math.hypot(dx, dz);
-      e.yaw = Math.atan2(dx, dz);
+      // Smooth human yaw turning (faster when locking on during windup/attack)
+      const targetYaw = Math.atan2(dx, dz);
+      const yawDiff = Math.atan2(Math.sin(targetYaw - e.yaw), Math.cos(targetYaw - e.yaw));
+      const turnRate = e.state === 'windup' || e.state === 'attack' ? 14.0 : 8.5;
+      e.yaw += yawDiff * (1 - Math.exp(-turnRate * dt));
       e.rig.root.rotation.y = e.yaw;
-      const canSee = hasLineOfSight(this._v1.set(e.x, e.y + (e.isBoss ? 2.4 : 1.45), e.z), playerEye, MAP_COLLIDERS);
+
+      const eyeH = e.isBoss ? 2.4 : 1.5;
+      const canSee = hasLineOfSight(this._v1.set(e.x, e.y + eyeH, e.z), playerEye, MAP_COLLIDERS);
+      const targetPitch = canSee && dist > 0.5
+        ? THREE.MathUtils.clamp(Math.atan2(playerEye.y - (e.y + eyeH), dist), -0.65, 0.65)
+        : 0;
+      e.aimPitch = expDamp(e.aimPitch, targetPitch, 11, dt);
+      e.recoilKick = expDamp(e.recoilKick, 0, 14, dt);
+      if (e.fireStanceTimer > 0) e.fireStanceTimer = Math.max(0, e.fireStanceTimer - dt);
 
       e.stateTimer -= dt;
       let moveX = 0;
@@ -4132,9 +4459,15 @@ export class FpsEngine {
         const pulse = 0.55 + Math.sin(this.totalTime * 36) * 0.35;
         e.rig.visorMat.emissiveIntensity = 3.0;
         e.rig.telegraphMat.opacity = e.archetype === 'marksman' || e.isBoss ? 0.92 : 0.52 * pulse;
+        // Origin telegraph laser directly from live eye-level gun muzzle!
+        e.rig.root.updateMatrixWorld(true);
+        e.rig.muzzleNode.getWorldPosition(this._v3);
+        e.rig.root.worldToLocal(this._v3);
+        const targetLocal = this._v1.copy(playerEye);
+        e.rig.root.worldToLocal(targetLocal);
         const posAttr = e.rig.telegraphLine.geometry.attributes.position as THREE.BufferAttribute;
-        posAttr.setXYZ(0, e.rig.muzzleOffset.x, e.rig.muzzleOffset.y, e.rig.muzzleOffset.z);
-        posAttr.setXYZ(1, 0, 1.38, Math.max(2, dist));
+        posAttr.setXYZ(0, this._v3.x, this._v3.y, this._v3.z);
+        posAttr.setXYZ(1, targetLocal.x, targetLocal.y, targetLocal.z);
         posAttr.needsUpdate = true;
 
         if (!canSee) {
@@ -4150,8 +4483,10 @@ export class FpsEngine {
         if (e.burstCooldown <= 0 && e.burstLeft > 0) {
           e.burstLeft--;
           e.burstCooldown = e.archetype === 'boss_juggernaut' ? 0.12 : 0.18;
-          const mWorld = this._v3.copy(e.rig.muzzleOffset).applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.yaw);
-          mWorld.x += e.x; mWorld.y += e.y; mWorld.z += e.z;
+          e.recoilKick = e.archetype === 'marksman' || e.archetype === 'boss_valkyrie' ? 1.15 : 0.92;
+          e.fireStanceTimer = 0.85;
+          e.rig.root.updateMatrixWorld(true);
+          const mWorld = e.rig.muzzleNode.getWorldPosition(this._v3);
           const accuracy = e.archetype === 'marksman' || e.archetype === 'boss_valkyrie' ? 0.78 : e.archetype === 'heavy' ? 0.68 : 0.55;
           const miss = Math.random() > accuracy ? 1.5 : 0.28;
           const aimPt = this._v2.set(
@@ -4165,6 +4500,7 @@ export class FpsEngine {
             e.archetype === 'heavy' ? 0xffb338 :
             e.archetype === 'marksman' ? 0x5be3ff : 0xff5a3b;
           this.spawnTracer(mWorld, aimPt, color, e.isBoss ? 0.16 : 0.12);
+          this.spawnParticles(mWorld.x, mWorld.y, mWorld.z, 2, 2.0, color, 0.03, 0.12, 3);
           this.audio.playEnemyShot(dist, e.isBoss || e.archetype === 'heavy', mWorld.x, mWorld.y, mWorld.z);
           if (canSee && Math.random() < accuracy * (this.isSliding ? 0.45 : this.crouching ? 0.75 : 1)) {
             this.applyPlayerDamage(e.damage);
@@ -4187,24 +4523,72 @@ export class FpsEngine {
       }
 
       const ml = Math.hypot(moveX, moveZ);
+      let instSpeed = 0;
       if (ml > 0.01) {
         moveX /= ml; moveZ /= ml;
         const eRad = e.isBoss ? 1.05 : 0.58;
         const wRes = resolveCircleCollisions(e.x + moveX * e.speed * dt, e.z + moveZ * e.speed * dt, eRad, 0, MAP_COLLIDERS);
         const res = resolveVehicleCollisions(wRes.x, wRes.z, eRad, 0, this._vehicleObstacles);
         const step = Math.hypot(res.x - e.x, res.z - e.z);
+        instSpeed = dt > 0.0001 ? Math.min(8, step / dt) : 0;
         e.x = res.x; e.z = res.z;
-        e.stridePhase += step * (e.isBoss ? 2.2 : 3.8);
-        e.rig.leftLeg.rotation.x = Math.sin(e.stridePhase) * 0.52;
-        e.rig.rightLeg.rotation.x = -Math.sin(e.stridePhase) * 0.52;
-        e.rig.leftKnee.rotation.x = Math.max(0, -Math.sin(e.stridePhase)) * 0.58;
-        e.rig.rightKnee.rotation.x = Math.max(0, Math.sin(e.stridePhase)) * 0.58;
-      } else {
-        e.rig.leftLeg.rotation.x = damp(e.rig.leftLeg.rotation.x, 0, 10, dt);
-        e.rig.rightLeg.rotation.x = damp(e.rig.rightLeg.rotation.x, 0, 10, dt);
-        e.rig.leftKnee.rotation.x = damp(e.rig.leftKnee.rotation.x, 0, 10, dt);
-        e.rig.rightKnee.rotation.x = damp(e.rig.rightKnee.rotation.x, 0, 10, dt);
+        e.stridePhase += step * (e.isBoss ? 2.1 : 2.95);
+        // Strafe angle relative to +Z outer facing
+        const fwdX = Math.sin(e.yaw);
+        const fwdZ = Math.cos(e.yaw);
+        const rightX = -Math.cos(e.yaw);
+        const rightZ = Math.sin(e.yaw);
+        e.strafeAngle = Math.atan2(moveX * rightX + moveZ * rightZ, Math.max(0.01, Math.abs(moveX * fwdX + moveZ * fwdZ)));
       }
+      e.moveSpeed = expDamp(e.moveSpeed, instSpeed, 12, dt);
+
+      // Bots raise rifle cleanly to EYE/HEAD level whenever winding up, shooting, or engaged with line-of-sight!
+      const enemyAiming =
+        e.state === 'windup' ||
+        e.state === 'attack' ||
+        e.fireStanceTimer > 0 ||
+        (canSee && dist < (e.isBoss || e.archetype === 'marksman' ? 38 : 24));
+      const enemyWeaponKind: HumanoidWeaponKind =
+        e.archetype === 'boss_juggernaut' || e.archetype === 'heavy' ? 'heavy_cannon' :
+        e.archetype === 'marksman' ? 'sniper' : 'rifle';
+
+      const enemyPose = computeHumanoidPose({
+        time: this.totalTime,
+        stridePhase: e.stridePhase,
+        moveSpeed: e.moveSpeed,
+        strafeAngle: e.strafeAngle,
+        pitch: e.aimPitch,
+        crouching: false,
+        sliding: false,
+        sprinting: !enemyAiming && e.moveSpeed > 3.6,
+        superSprinting: false,
+        ads: enemyAiming,
+        firing: e.fireStanceTimer > 0,
+        reloadProgress: 0,
+        recoilKick: e.recoilKick,
+        weaponKind: enemyWeaponKind,
+        idleSeed: e.idleSeed,
+      });
+
+      this.applyHumanoidPose(
+        e.rig.torsoGroup,
+        e.rig.headGroup,
+        e.rig.leftLeg,
+        e.rig.rightLeg,
+        e.rig.leftKnee,
+        e.rig.rightKnee,
+        e.rig.leftAnkle,
+        e.rig.rightAnkle,
+        e.rig.rightShoulder,
+        e.rig.rightElbow,
+        e.rig.leftShoulder,
+        e.rig.leftElbow,
+        e.rig.gunPivot,
+        enemyPose,
+        dt,
+        15,
+        e.archetype === 'boss_juggernaut' ? 1.18 : e.archetype === 'heavy' ? 1.08 : 1
+      );
 
       e.rig.root.position.set(e.x, e.y, e.z);
     }
@@ -4305,6 +4689,7 @@ export class FpsEngine {
       }
 
       const ml = Math.hypot(moveX, moveZ);
+      let instSpeed = 0;
       if (ml > 0.05) {
         moveX /= ml;
         moveZ /= ml;
@@ -4312,45 +4697,89 @@ export class FpsEngine {
         const wRes = resolveCircleCollisions(a.x + moveX * speed * dt, a.z + moveZ * speed * dt, 0.56, 0, MAP_COLLIDERS);
         const res = resolveVehicleCollisions(wRes.x, wRes.z, 0.56, 0, this._vehicleObstacles);
         const step = Math.hypot(res.x - a.x, res.z - a.z);
+        instSpeed = dt > 0.0001 ? Math.min(8, step / dt) : 0;
         a.x = res.x;
         a.z = res.z;
-        a.stridePhase += step * 3.8;
-        a.rig.leftLeg.rotation.x = Math.sin(a.stridePhase) * 0.52;
-        a.rig.rightLeg.rotation.x = -Math.sin(a.stridePhase) * 0.52;
-        a.rig.leftKnee.rotation.x = Math.max(0, -Math.sin(a.stridePhase)) * 0.58;
-        a.rig.rightKnee.rotation.x = Math.max(0, Math.sin(a.stridePhase)) * 0.58;
-      } else {
-        a.rig.leftLeg.rotation.x = damp(a.rig.leftLeg.rotation.x, 0, 10, dt);
-        a.rig.rightLeg.rotation.x = damp(a.rig.rightLeg.rotation.x, 0, 10, dt);
-        a.rig.leftKnee.rotation.x = damp(a.rig.leftKnee.rotation.x, 0, 10, dt);
-        a.rig.rightKnee.rotation.x = damp(a.rig.rightKnee.rotation.x, 0, 10, dt);
+        a.stridePhase += step * 2.95;
+        const fwdX = Math.sin(a.yaw);
+        const fwdZ = Math.cos(a.yaw);
+        const rightX = -Math.cos(a.yaw);
+        const rightZ = Math.sin(a.yaw);
+        a.strafeAngle = Math.atan2(moveX * rightX + moveZ * rightZ, Math.max(0.01, Math.abs(moveX * fwdX + moveZ * fwdZ)));
       }
+      a.moveSpeed = expDamp(a.moveSpeed, instSpeed, 12, dt);
 
+      const allyEngaging = Boolean(nearest && nearestLos && nearestDist < 42);
       // Rotate smoothly toward enemy when engaging, otherwise look along travel/player direction
       let targetYaw = this.playerYaw + Math.PI;
-      if (nearest && nearestLos && nearestDist < 42) {
+      let targetPitch = 0;
+      if (nearest && allyEngaging) {
         targetYaw = Math.atan2(nearest.x - a.x, nearest.z - a.z);
+        targetPitch = THREE.MathUtils.clamp(
+          Math.atan2((nearest.y + (nearest.isBoss ? 1.9 : 1.35)) - (a.y + 1.5), Math.max(0.5, nearestDist)),
+          -0.65,
+          0.65
+        );
       } else if (ml > 0.2) {
         targetYaw = Math.atan2(moveX, moveZ);
       }
-      // Bounded shortest-angle yaw lerp (immune to NaN/Infinity freeze)
       if (Number.isFinite(targetYaw)) {
         if (!Number.isFinite(a.yaw)) a.yaw = targetYaw;
         const diff = Math.atan2(Math.sin(targetYaw - a.yaw), Math.cos(targetYaw - a.yaw));
-        a.yaw += diff * (1 - Math.exp(-8.5 * dt));
+        a.yaw += diff * (1 - Math.exp(-(allyEngaging ? 13 : 8.5) * dt));
       }
+      a.aimPitch = expDamp(a.aimPitch, targetPitch, 11, dt);
+      a.recoilKick = expDamp(a.recoilKick, 0, 14, dt);
+      if (a.fireStanceTimer > 0) a.fireStanceTimer = Math.max(0, a.fireStanceTimer - dt);
+
+      const allyPose = computeHumanoidPose({
+        time: this.totalTime,
+        stridePhase: a.stridePhase,
+        moveSpeed: a.moveSpeed,
+        strafeAngle: a.strafeAngle,
+        pitch: a.aimPitch,
+        crouching: false,
+        sliding: false,
+        sprinting: !allyEngaging && a.moveSpeed > 4.6,
+        superSprinting: false,
+        ads: allyEngaging || a.fireStanceTimer > 0,
+        firing: a.fireStanceTimer > 0,
+        reloadProgress: 0,
+        recoilKick: a.recoilKick,
+        weaponKind: 'rifle',
+        idleSeed: a.idleSeed,
+      });
+
+      this.applyHumanoidPose(
+        a.rig.torsoGroup,
+        a.rig.headGroup,
+        a.rig.leftLeg,
+        a.rig.rightLeg,
+        a.rig.leftKnee,
+        a.rig.rightKnee,
+        a.rig.leftAnkle,
+        a.rig.rightAnkle,
+        a.rig.rightShoulder,
+        a.rig.rightElbow,
+        a.rig.leftShoulder,
+        a.rig.leftElbow,
+        a.rig.gunPivot,
+        allyPose,
+        dt,
+        15
+      );
 
       a.rig.root.position.set(a.x, groundHeightAt(a.x, a.z), a.z);
       a.rig.root.rotation.y = a.yaw;
 
-      // Fire crisp emerald/cyan tracers at visible enemies (never harms the player!)
+      // Fire crisp emerald/cyan tracers from live eye-level muzzle at visible enemies!
       a.fireCooldown -= dt;
-      if (nearest && nearestLos && nearestDist < 42 && a.fireCooldown <= 0) {
+      if (nearest && allyEngaging && a.fireCooldown <= 0) {
         a.fireCooldown = a.variant === 0 ? 0.62 + Math.random() * 0.22 : 0.48 + Math.random() * 0.24;
-        const mWorld = this._v3.copy(a.rig.muzzleOffset).applyAxisAngle(THREE.Object3D.DEFAULT_UP, a.yaw);
-        mWorld.x += a.x;
-        mWorld.y += a.y;
-        mWorld.z += a.z;
+        a.recoilKick = 0.92;
+        a.fireStanceTimer = 0.85;
+        a.rig.root.updateMatrixWorld(true);
+        const mWorld = a.rig.muzzleNode.getWorldPosition(this._v3);
         const hitPt = this._v2.set(
           nearest.x + (Math.random() - 0.5) * 0.45,
           nearest.y + (nearest.isBoss ? 1.9 : 1.25) + (Math.random() - 0.5) * 0.35,
@@ -4358,6 +4787,7 @@ export class FpsEngine {
         );
         const trColor = a.variant === 0 ? 0x38e59b : 0x42cfff;
         this.spawnTracer(mWorld, hitPt, trColor, 0.11);
+        this.spawnParticles(mWorld.x, mWorld.y, mWorld.z, 2, 2.0, trColor, 0.03, 0.12, 3);
         this.audio.playEnemyShot(Math.hypot(a.x - this.playerX, a.z - this.playerZ), false, mWorld.x, mWorld.y, mWorld.z);
         const dmg = a.variant === 0 ? 16 : 12;
         this.damageEnemy(nearest, dmg, false, false, this._v1.set(0, 0, 0));
@@ -4503,6 +4933,8 @@ export class FpsEngine {
               sliding: this.isSliding,
               sprinting: this.sprinting,
               superSprinting: this.superSprinting,
+              ads: this.ads,
+              reloading: this.reloadTimer > 0,
               weaponId: this.weaponId,
             });
           } else {

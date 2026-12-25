@@ -241,3 +241,41 @@ test('CTF flag pickup, drop on vehicle entry, 20s auto-return, capture scoring, 
   const afterReset = mgr.tickCtf(now + VICTORY_RESET_MS + 500);
   assert.ok(afterReset.states.some((s) => s.roomId === 'arena-1' && s.ctf.scores.alpha === 0 && s.ctf.winnerTeam === null));
 });
+
+test('RPG shot relays clamped velocity and wall blocks authoritative explosion splash damage', () => {
+  const mgr = new MultiplayerRoomManager();
+  mgr.joinRoom({ roomId: 'rpg-wall', mode: 'ffa', playerId: 'p1', playerName: 'Стрелок' });
+  mgr.joinRoom({ roomId: 'rpg-wall', mode: 'ffa', playerId: 'p2', playerName: 'Укрытие' });
+
+  // Solid bunker-back wall spans x in [-23.7, -22.3], z in [-13, 1], height 4.2m.
+  mgr.updatePlayerState('rpg-wall', 'p1', { x: -19.0, y: 0, z: -6, yaw: Math.PI / 2, pitch: 0, weaponId: 'launcher' }, 1000);
+  mgr.updatePlayerState('rpg-wall', 'p2', { x: -25.5, y: 0, z: -6, yaw: -Math.PI / 2, pitch: 0 }, 1000);
+
+  const shot = mgr.processShot(
+    'rpg-wall',
+    'p1',
+    {
+      weaponId: 'launcher',
+      muzzle: { x: -19.5, y: 1.5, z: -6 },
+      end: { x: -30, y: 1.5, z: -6 },
+      velocity: { x: -999, y: 2.2, z: 0 },
+      hits: [],
+    },
+    1100
+  );
+  assert.equal(shot.accepted, true);
+  assert.ok(shot.velocity, 'RPG shot should relay velocity vector');
+  assert.equal(shot.velocity.x, -55, 'RPG velocity must be safely clamped');
+
+  // Blast right against the front face of bunker-back (x=-21.0, 4.5m from p2 inside 7.4m radius) — MUST be shielded!
+  const blocked = mgr.processExplosion('rpg-wall', 'p1', { x: -21.0, y: 1.2, z: -6 }, 1600);
+  assert.equal(blocked.accepted, true);
+  const p2Blocked = blocked.events.find((e) => e.targetPlayerId === 'p2');
+  assert.equal(p2Blocked, undefined, 'wall must block RPG explosion splash damage');
+
+  // Open-air blast on the same side as p2 at x=-27.0 MUST still hurt p2!
+  const open = mgr.processExplosion('rpg-wall', 'p1', { x: -27.0, y: 1.0, z: -6 }, 2500);
+  assert.equal(open.accepted, true);
+  assert.ok(open.events.some((e) => e.targetPlayerId === 'p2' && e.damage > 0), 'unobstructed explosion should still hurt target');
+});
+

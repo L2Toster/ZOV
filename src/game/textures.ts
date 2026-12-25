@@ -105,6 +105,14 @@ export interface TextureBundle {
   solarPanelMap: THREE.CanvasTexture;
   windowFacadeMap: THREE.CanvasTexture;
   licensePlateMap: THREE.CanvasTexture;
+  weaponSteelMap: THREE.CanvasTexture;
+  weaponSteelNormal: THREE.CanvasTexture;
+  weaponWoodMap: THREE.CanvasTexture;
+  weaponWoodNormal: THREE.CanvasTexture;
+  weaponPolymerMap: THREE.CanvasTexture;
+  weaponPolymerNormal: THREE.CanvasTexture;
+  weaponHoloReticleMap: THREE.CanvasTexture;
+  weaponDotReticleMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -1248,6 +1256,186 @@ export function createTextureBundle(maxAnisotropy: number): TextureBundle {
   const licensePlateMap = track(new THREE.CanvasTexture(lpC));
   licensePlateMap.colorSpace = THREE.SRGBColorSpace;
 
+  // 22. Parkerized brushed gunmetal steel (machining striations, subtle oil sheen, micro-wear scratches)
+  const [wsC, wsCtx] = makeCanvas(512);
+  const [wsBC, wsBCtx] = makeCanvas(512);
+  const rngWs = mulberry32(2201);
+  wsCtx.fillStyle = '#2d3238';
+  wsCtx.fillRect(0, 0, 512, 512);
+  wsBCtx.fillStyle = '#808080';
+  wsBCtx.fillRect(0, 0, 512, 512);
+  // Subtle oil/bluing tonal blotches
+  for (let i = 0; i < 42; i++) {
+    const x = rngWs() * 512;
+    const y = rngWs() * 512;
+    const r = 28 + rngWs() * 78;
+    const warm = rngWs() > 0.5;
+    const g = wsCtx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, warm ? 'rgba(64,69,76,0.22)' : 'rgba(24,27,32,0.24)');
+    g.addColorStop(1, 'rgba(40,44,50,0)');
+    wsCtx.fillStyle = g;
+    wsCtx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // Directional brushed lathe/mill lines
+  for (let y = 0; y < 512; y++) {
+    const v = 38 + Math.round((rngWs() - 0.5) * 18);
+    wsCtx.fillStyle = `rgba(${v},${v + 3},${v + 7},0.16)`;
+    wsCtx.fillRect(0, y, 512, 1);
+    const bv = 114 + Math.round((rngWs() - 0.5) * 32);
+    wsBCtx.fillStyle = `rgba(${bv},${bv},${bv},0.34)`;
+    wsBCtx.fillRect(0, y, 512, 1);
+  }
+  // Fine parkerized grain
+  for (let i = 0; i < 9000; i++) {
+    const x = rngWs() * 512;
+    const y = rngWs() * 512;
+    const s = 1 + rngWs() * 1.4;
+    const v = 26 + rngWs() * 48;
+    wsCtx.fillStyle = `rgba(${v},${v + 2},${v + 5},0.18)`;
+    wsCtx.fillRect(x, y, s, s);
+    const bv = 88 + rngWs() * 82;
+    wsBCtx.fillStyle = `rgba(${bv},${bv},${bv},0.28)`;
+    wsBCtx.fillRect(x, y, s, s);
+  }
+  // Crisp micro holster-wear scratches along steel surface
+  for (let i = 0; i < 120; i++) {
+    const x = rngWs() * 512;
+    const y = rngWs() * 512;
+    const len = 8 + rngWs() * 42;
+    const ang = (rngWs() - 0.5) * 0.45;
+    wsCtx.strokeStyle = `rgba(116,124,134,${0.08 + rngWs() * 0.16})`;
+    wsCtx.lineWidth = 0.7 + rngWs() * 0.8;
+    wsCtx.beginPath();
+    wsCtx.moveTo(x, y);
+    wsCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    wsCtx.stroke();
+    wsBCtx.strokeStyle = `rgba(168,168,168,${0.18 + rngWs() * 0.18})`;
+    wsBCtx.lineWidth = 1;
+    wsBCtx.beginPath();
+    wsBCtx.moveTo(x, y);
+    wsBCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    wsBCtx.stroke();
+  }
+  const weaponSteelMap = track(configureTex(wsC, true, aniso, 1, 1));
+  const weaponSteelNormal = track(configureTex(heightToNormalCanvas(wsBC, 1.8), false, aniso, 1, 1));
+
+  // 23. Russian laminated birch / walnut firearm stock wood
+  const [wwC, wwCtx] = makeCanvas(512);
+  const [wwBC, wwBCtx] = makeCanvas(512);
+  const rngWw = mulberry32(2307);
+  wwCtx.fillStyle = '#6c3c1e';
+  wwCtx.fillRect(0, 0, 512, 512);
+  wwBCtx.fillStyle = '#808080';
+  wwBCtx.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y++) {
+    const wave = Math.sin(y * 0.055) * 8 + Math.sin(y * 0.19) * 3;
+    const band = Math.sin((y + wave) * 0.14);
+    const r = Math.round(92 + band * 26 + (rngWw() - 0.5) * 14);
+    const g = Math.round(48 + band * 14 + (rngWw() - 0.5) * 8);
+    const b = Math.round(24 + band * 8 + (rngWw() - 0.5) * 5);
+    wwCtx.fillStyle = `rgb(${r},${g},${b})`;
+    wwCtx.fillRect(0, y, 512, 1);
+    const bv = Math.round(128 + band * 34 + (rngWw() - 0.5) * 20);
+    wwBCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    wwBCtx.fillRect(0, y, 512, 1);
+  }
+  // Organic dark wood pores & laminate grain striations
+  for (let i = 0; i < 650; i++) {
+    const x = rngWw() * 512;
+    const y = rngWw() * 512;
+    const len = 18 + rngWw() * 88;
+    const dark = rngWw() > 0.25;
+    wwCtx.strokeStyle = dark ? `rgba(38,18,8,${0.16 + rngWw() * 0.26})` : `rgba(148,92,48,${0.12 + rngWw() * 0.16})`;
+    wwCtx.lineWidth = 0.8 + rngWw() * 1.4;
+    wwCtx.beginPath();
+    wwCtx.moveTo(x, y);
+    wwCtx.quadraticCurveTo(x + len * 0.5, y + Math.sin(y * 0.04) * 5, x + len, y + (rngWw() - 0.5) * 4);
+    wwCtx.stroke();
+    wwBCtx.strokeStyle = dark ? 'rgba(62,62,62,0.28)' : 'rgba(170,170,170,0.22)';
+    wwBCtx.lineWidth = 1;
+    wwBCtx.beginPath();
+    wwBCtx.moveTo(x, y);
+    wwBCtx.lineTo(x + len, y + (rngWw() - 0.5) * 3);
+    wwBCtx.stroke();
+  }
+  const weaponWoodMap = track(configureTex(wwC, true, aniso, 1, 1));
+  const weaponWoodNormal = track(configureTex(heightToNormalCanvas(wwBC, 2.0), false, aniso, 1, 1));
+
+  // 24. Micro-stippled fiberglass-reinforced tactical polymer
+  const [wpC, wpCtx] = makeCanvas(256);
+  const [wpBC, wpBCtx] = makeCanvas(256);
+  const rngWp = mulberry32(2411);
+  wpCtx.fillStyle = '#252927';
+  wpCtx.fillRect(0, 0, 256, 256);
+  wpBCtx.fillStyle = '#7e7e7e';
+  wpBCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 11000; i++) {
+    const x = rngWp() * 256;
+    const y = rngWp() * 256;
+    const rad = 0.7 + rngWp() * 1.3;
+    const shade = 26 + rngWp() * 34;
+    wpCtx.fillStyle = `rgb(${shade},${shade + 2},${shade + 1})`;
+    wpCtx.fillRect(x, y, rad, rad);
+    const bv = 72 + rngWp() * 124;
+    wpBCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    wpBCtx.fillRect(x, y, rad, rad);
+  }
+  // Subtle diamond checkering overlay for grip tactility
+  wpBCtx.strokeStyle = 'rgba(42,42,42,0.35)';
+  wpBCtx.lineWidth = 0.8;
+  for (let k = -256; k < 512; k += 8) {
+    wpBCtx.beginPath(); wpBCtx.moveTo(k, 0); wpBCtx.lineTo(k + 256, 256); wpBCtx.stroke();
+    wpBCtx.beginPath(); wpBCtx.moveTo(k, 256); wpBCtx.lineTo(k + 256, 0); wpBCtx.stroke();
+  }
+  const weaponPolymerMap = track(configureTex(wpC, true, aniso, 2, 2));
+  const weaponPolymerNormal = track(configureTex(heightToNormalCanvas(wpBC, 2.2), false, aniso, 2, 2));
+
+  // 25. Crisp EOTech-style 68 MOA Holographic Reticle (alpha transparent)
+  const [hrC, hrCtx] = makeCanvas(256);
+  hrCtx.clearRect(0, 0, 256, 256);
+  const hGlow = hrCtx.createRadialGradient(128, 128, 10, 128, 128, 92);
+  hGlow.addColorStop(0, 'rgba(255,48,28,0.12)');
+  hGlow.addColorStop(0.65, 'rgba(255,48,28,0.06)');
+  hGlow.addColorStop(1, 'rgba(255,48,28,0)');
+  hrCtx.fillStyle = hGlow;
+  hrCtx.fillRect(0, 0, 256, 256);
+  hrCtx.strokeStyle = 'rgba(255,48,24,0.92)';
+  hrCtx.shadowColor = 'rgba(255,40,20,0.95)';
+  hrCtx.shadowBlur = 10;
+  hrCtx.lineWidth = 5;
+  hrCtx.beginPath();
+  hrCtx.arc(128, 128, 56, 0, Math.PI * 2);
+  hrCtx.stroke();
+  hrCtx.lineWidth = 5;
+  for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+    hrCtx.beginPath();
+    hrCtx.moveTo(128 + dx * 44, 128 + dy * 44);
+    hrCtx.lineTo(128 + dx * 70, 128 + dy * 70);
+    hrCtx.stroke();
+  }
+  hrCtx.fillStyle = '#ff4a2e';
+  hrCtx.beginPath();
+  hrCtx.arc(128, 128, 5.5, 0, Math.PI * 2);
+  hrCtx.fill();
+  const weaponHoloReticleMap = track(new THREE.CanvasTexture(hrC));
+  weaponHoloReticleMap.colorSpace = THREE.SRGBColorSpace;
+
+  // 26. Razor-sharp Micro Reflex Green Dot Reticle
+  const [drC, drCtx] = makeCanvas(128);
+  drCtx.clearRect(0, 0, 128, 128);
+  const dGlow = drCtx.createRadialGradient(64, 64, 2, 64, 64, 34);
+  dGlow.addColorStop(0, 'rgba(130,255,155,0.95)');
+  dGlow.addColorStop(0.28, 'rgba(55,255,115,0.52)');
+  dGlow.addColorStop(1, 'rgba(40,255,110,0)');
+  drCtx.fillStyle = dGlow;
+  drCtx.fillRect(0, 0, 128, 128);
+  drCtx.fillStyle = '#d8ffe2';
+  drCtx.beginPath();
+  drCtx.arc(64, 64, 5.5, 0, Math.PI * 2);
+  drCtx.fill();
+  const weaponDotReticleMap = track(new THREE.CanvasTexture(drC));
+  weaponDotReticleMap.colorSpace = THREE.SRGBColorSpace;
+
   return {
     concreteMap,
     concreteNormal,
@@ -1289,6 +1477,14 @@ export function createTextureBundle(maxAnisotropy: number): TextureBundle {
     solarPanelMap,
     windowFacadeMap,
     licensePlateMap,
+    weaponSteelMap,
+    weaponSteelNormal,
+    weaponWoodMap,
+    weaponWoodNormal,
+    weaponPolymerMap,
+    weaponPolymerNormal,
+    weaponHoloReticleMap,
+    weaponDotReticleMap,
     dispose: () => {
       created.forEach((t) => t.dispose());
     },

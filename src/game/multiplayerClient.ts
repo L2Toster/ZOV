@@ -38,7 +38,7 @@ export interface MultiplayerClientHandlers {
   onPlayerJoined?: (player: MultiplayerPlayerState) => void;
   onPlayerLeft?: (playerId: string) => void;
   onPlayerState?: (player: MultiplayerPlayerState) => void;
-  onPlayerShot?: (msg: { shooterId: string; weaponId: WeaponId; muzzle: Vec3; end: Vec3 }) => void;
+  onPlayerShot?: (msg: { shooterId: string; weaponId: WeaponId; muzzle: Vec3; end: Vec3; velocity?: Vec3 }) => void;
   onPlayerExplosion?: (msg: { shooterId: string; origin: Vec3 }) => void;
   onVehicleState?: (vehicle: MultiplayerVehicleState) => void;
   onPlayerDamaged?: (ev: MultiplayerDamageEvent) => void;
@@ -261,6 +261,7 @@ export class MultiplayerClient {
         weaponId: (msg.weaponId as WeaponId) || 'rifle',
         muzzle: msg.muzzle as Vec3,
         end: msg.end as Vec3,
+        velocity: msg.velocity as Vec3 | undefined,
       });
     } else if (type === 'player:explosion' && msg.origin) {
       this.handlers.onPlayerExplosion?.({
@@ -293,6 +294,8 @@ export class MultiplayerClient {
       sliding: boolean;
       sprinting: boolean;
       superSprinting: boolean;
+      ads?: boolean;
+      reloading?: boolean;
       weaponId: WeaponId;
     },
     force = false
@@ -308,6 +311,7 @@ export class MultiplayerClient {
     weaponId: WeaponId;
     muzzle: Vec3;
     end: Vec3;
+    velocity?: Vec3;
     hits: Array<{ targetPlayerId: string; isHead: boolean }>;
   }) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;

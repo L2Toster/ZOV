@@ -238,6 +238,8 @@ export interface MultiplayerPlayerState {
   sliding: boolean;
   sprinting: boolean;
   superSprinting: boolean;
+  ads?: boolean;
+  reloading?: boolean;
   vehicleId?: string | null;
   hp: number;
   maxHp: number;
