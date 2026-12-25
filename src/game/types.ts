@@ -158,6 +158,73 @@ export interface AllyBlip {
   callsign: string;
 }
 
+export interface RemotePlayerBlip {
+  id: string;
+  x: number;
+  z: number;
+  name: string;
+  alive: boolean;
+}
+
+export interface MultiplayerRoomSummary {
+  id: string;
+  name: string;
+  playerCount: number;
+  maxPlayers: number;
+  isDefault: boolean;
+}
+
+export interface MultiplayerPlayerState {
+  id: string;
+  name: string;
+  classId: OperatorClassId;
+  weaponId: WeaponId;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  crouching: boolean;
+  sliding: boolean;
+  sprinting: boolean;
+  superSprinting: boolean;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  respawnAt: number;
+  kills: number;
+  deaths: number;
+  score: number;
+}
+
+export interface MultiplayerScoreRow {
+  id: string;
+  name: string;
+  classId: OperatorClassId;
+  kills: number;
+  deaths: number;
+  score: number;
+  alive: boolean;
+  isLocal: boolean;
+}
+
+export interface MultiplayerDamageEvent {
+  targetPlayerId: string;
+  attackerId: string;
+  damage: number;
+  hp: number;
+  maxHp: number;
+  isHead: boolean;
+  explosion: boolean;
+  killed: boolean;
+  killerName: string;
+  victimName: string;
+  killerKills: number;
+  killerScore: number;
+  victimDeaths: number;
+  respawnAt: number;
+}
+
 export interface KillFeedEntry {
   id: number;
   label: string;
@@ -169,6 +236,11 @@ export interface KillFeedEntry {
 
 export interface HudSnapshot {
   phase: GamePhase;
+  multiplayer: boolean;
+  multiplayerRoomId: string;
+  multiplayerRoomName: string;
+  multiplayerPlayers: MultiplayerScoreRow[];
+  respawnRemaining: number;
   hp: number;
   maxHp: number;
   hpGhost: number;
@@ -222,6 +294,7 @@ export interface HudSnapshot {
   playerYaw: number;
   enemyBlips: EnemyBlip[];
   allyBlips: AllyBlip[];
+  remotePlayerBlips: RemotePlayerBlip[];
   vehicleBlips: VehicleBlip[];
   killFeed: KillFeedEntry[];
   barrelPositions: { x: number; z: number }[];

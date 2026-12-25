@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { LeaderboardModal } from './components/LeaderboardModal';
+import { MultiplayerModal } from './components/MultiplayerModal';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { FpsEngine } from './game/engine';
@@ -38,6 +39,11 @@ const DEFAULT_LOADOUT: LoadoutConfig = {
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
+  multiplayer: false,
+  multiplayerRoomId: '',
+  multiplayerRoomName: '',
+  multiplayerPlayers: [],
+  respawnRemaining: 0,
   hp: PLAYER_MAX_HP + OPERATOR_CLASSES.assault.hpBonus,
   maxHp: PLAYER_MAX_HP + OPERATOR_CLASSES.assault.hpBonus,
   hpGhost: PLAYER_MAX_HP + OPERATOR_CLASSES.assault.hpBonus,
@@ -91,6 +97,7 @@ const INITIAL_HUD: HudSnapshot = {
   playerYaw: PLAYER_SPAWN_YAW,
   enemyBlips: [],
   allyBlips: [],
+  remotePlayerBlips: [],
   vehicleBlips: [],
   killFeed: [],
   barrelPositions: [],
@@ -109,6 +116,8 @@ export default function App() {
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const [leaderboardEntries, setLeaderboardEntries] = useState<RemoteLeaderboardEntry[]>([]);
   const [gpSdkReady, setGpSdkReady] = useState(false);
+  const [mpOpen, setMpOpen] = useState(false);
+  const [mpInitialRoomId, setMpInitialRoomId] = useState('');
   const lastSubmittedKeyRef = useRef<string>('');
 
   useEffect(() => {
@@ -129,8 +138,12 @@ export default function App() {
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('room')?.trim() || '';
     if (params.get('autostart') === '1') {
       engine.startGame(false);
+    } else if (roomParam) {
+      setMpInitialRoomId(roomParam);
+      setMpOpen(true);
     }
 
     return () => {
@@ -185,6 +198,22 @@ export default function App() {
     });
   };
 
+  const handleJoinMultiplayer = async (opts: {
+    roomId: string;
+    roomName?: string;
+    playerName: string;
+  }) => {
+    handlePlayerNameChange(opts.playerName);
+    const engine = engineRef.current;
+    if (!engine) return { ok: false, error: 'Движок ещё не готов' };
+    const res = await engine.joinMultiplayerRoom(opts);
+    if (res.ok) {
+      setMpOpen(false);
+      setMpInitialRoomId('');
+    }
+    return res;
+  };
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#1b2024]">
       {/* Isolated WebGL canvas mount container — never torn down by HUD updates */}
@@ -200,6 +229,7 @@ export default function App() {
           onMasterVolumeChange={handleMasterVolume}
           onMusicVolumeChange={handleMusicVolume}
           onStart={() => engineRef.current?.startGame()}
+          onOpenMultiplayer={() => setMpOpen(true)}
           onOpenLeaderboard={handleOpenLeaderboard}
         />
       )}
@@ -240,6 +270,15 @@ export default function App() {
           onClose={() => setLeaderboardOpen(false)}
           canOpenNative={gpSdkReady}
           onOpenNative={() => openNativeGamePushLeaderboard()}
+        />
+      )}
+
+      {mpOpen && (
+        <MultiplayerModal
+          initialPlayerName={playerName}
+          initialRoomId={mpInitialRoomId}
+          onClose={() => setMpOpen(false)}
+          onJoinRoom={handleJoinMultiplayer}
         />
       )}
     </main>

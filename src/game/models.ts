@@ -2743,6 +2743,129 @@ export function buildPlayerOperatorRig(tex: TextureBundle, cls: OperatorClassDef
   };
 }
 
+export interface RemotePlayerRig extends PlayerOperatorRig {
+  bodyPivot: THREE.Group;
+  hitMeshes: { mesh: THREE.Object3D; isHead: boolean }[];
+  flashMaterials: THREE.MeshStandardMaterial[];
+  badgeSprite: THREE.Sprite;
+  updateBadge: (name: string, hp: number, maxHp: number, accent: string) => void;
+}
+
+export function buildRemotePlayerRig(
+  tex: TextureBundle,
+  cls: OperatorClassDef,
+  castShadows: boolean,
+  callsign: string,
+  hp: number,
+  maxHp: number
+): RemotePlayerRig {
+  const rig = buildUnifiedHumanoidRig({
+    tex,
+    castShadows,
+    suitColor: new THREE.Color(cls.suitColor).offsetHSL(0, 0.05, 0.25).getHex(),
+    armorColor: cls.armorColor,
+    accentColor: new THREE.Color(cls.accent).getHex(),
+    skinColor: 0xc89b7e,
+    scale: 1.0,
+    widthScale: 1.0,
+    isBoss: false,
+    hasGlowVisor: true,
+    weaponType: 'rifle',
+    faceMinusZ: true,
+  });
+
+  const headHit = new THREE.Mesh(
+    getSharedGeo('hbHead', () => new THREE.SphereGeometry(0.24, 8, 6)),
+    sharedHitMat
+  );
+  headHit.position.set(0, 1.72, -0.02);
+  rig.root.add(headHit);
+
+  const torsoHit = new THREE.Mesh(
+    getSharedGeo('hbTorso', () => new THREE.BoxGeometry(0.62, 0.72, 0.46)),
+    sharedHitMat
+  );
+  torsoHit.position.set(0, 1.24, 0);
+  rig.root.add(torsoHit);
+
+  const legsHit = new THREE.Mesh(
+    getSharedGeo('hbLegs', () => new THREE.BoxGeometry(0.54, 0.88, 0.4)),
+    sharedHitMat
+  );
+  legsHit.position.set(0, 0.44, 0);
+  rig.root.add(legsHit);
+
+  const hitMeshes = [
+    { mesh: headHit, isHead: true },
+    { mesh: torsoHit, isHead: false },
+    { mesh: legsHit, isHead: false },
+  ];
+
+  // Crisp 2D Canvas nameplate + HP bar sprite floating above helmet
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const badgeTex = new THREE.CanvasTexture(canvas);
+  badgeTex.colorSpace = THREE.SRGBColorSpace;
+  badgeTex.minFilter = THREE.LinearFilter;
+  const spriteMat = new THREE.SpriteMaterial({
+    map: badgeTex,
+    transparent: true,
+    depthWrite: false,
+  });
+  const badgeSprite = new THREE.Sprite(spriteMat);
+  badgeSprite.position.set(0, 2.26, 0);
+  badgeSprite.scale.set(1.55, 0.39, 1);
+  rig.root.add(badgeSprite);
+
+  const updateBadge = (name: string, curHp: number, curMaxHp: number, accent: string) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(14, 18, 21, 0.78)';
+    ctx.fillRect(14, 6, 228, 48);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(14, 6, 228, 48);
+
+    ctx.fillStyle = '#f5f0e6';
+    ctx.font = 'bold 21px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.slice(0, 16), 128, 23);
+
+    const ratio = Math.max(0, Math.min(1, curHp / Math.max(1, curMaxHp)));
+    ctx.fillStyle = '#252a2e';
+    ctx.fillRect(28, 39, 200, 8);
+    ctx.fillStyle = ratio > 0.35 ? '#58c97a' : '#e84a36';
+    ctx.fillRect(28, 39, Math.round(200 * ratio), 8);
+    badgeTex.needsUpdate = true;
+  };
+
+  updateBadge(callsign, hp, maxHp, cls.accent);
+
+  return {
+    root: rig.root,
+    bodyPivot: rig.bodyPivot,
+    torsoGroup: rig.torsoGroup,
+    leftHip: rig.leftHip,
+    rightHip: rig.rightHip,
+    leftKnee: rig.leftKnee,
+    rightKnee: rig.rightKnee,
+    rightShoulder: rig.rightShoulder,
+    rightElbow: rig.rightElbow,
+    leftShoulder: rig.leftShoulder,
+    leftElbow: rig.leftElbow,
+    suitMat: rig.suitMat,
+    armorMat: rig.armorMat,
+    accentMat: rig.accentMat,
+    weaponPivot: rig.gunPivot,
+    hitMeshes,
+    flashMaterials: [rig.armorMat, rig.suitMat, rig.accentMat],
+    badgeSprite,
+    updateBadge,
+  };
+}
+
 export interface CivilianVehicleRig {
   group: THREE.Group;
   bodyPivot: THREE.Group;

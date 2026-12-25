@@ -169,6 +169,35 @@ export function Minimap({ hud }: MinimapProps) {
               </g>
             );
           })}
+
+          {/* Remote multiplayer operators */}
+          {hud.remotePlayerBlips.map((rp) => {
+            const pt = toMap(rp.x, rp.z);
+            if (!rp.alive) {
+              return (
+                <circle
+                  key={`mp-${rp.id}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r="2.6"
+                  fill="rgba(165,172,178,0.4)"
+                  stroke="rgba(12,16,18,0.75)"
+                  strokeWidth="0.9"
+                />
+              );
+            }
+            return (
+              <g key={`mp-${rp.id}`}>
+                <circle cx={pt.x} cy={pt.y} r="5.6" fill="rgba(0,0,0,0.7)" />
+                <polygon
+                  points={`${pt.x},${pt.y - 4.4} ${pt.x + 4.4},${pt.y} ${pt.x},${pt.y + 4.4} ${pt.x - 4.4},${pt.y}`}
+                  fill="#ff5247"
+                  stroke="#fff5eb"
+                  strokeWidth="1"
+                />
+              </g>
+            );
+          })}
         </g>
 
         {/* Field-of-view cone */}

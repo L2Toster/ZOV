@@ -1,4 +1,4 @@
-import { Crosshair, Music2, Shield, Trophy, Volume2, Wrench, Zap } from 'lucide-react';
+import { Crosshair, Music2, Shield, Trophy, Users, Volume2, Wrench, Zap } from 'lucide-react';
 import type { LoadoutConfig, OperatorClassId, PerkId, WeaponId } from '../game/types';
 import { OPERATOR_CLASS_LIST, OPERATOR_CLASSES, PERK_LIST, WEAPONS } from '../game/worldData';
 
@@ -11,6 +11,7 @@ interface TitleOverlayProps {
   onMasterVolumeChange: (v: number) => void;
   onMusicVolumeChange: (v: number) => void;
   onStart: () => void;
+  onOpenMultiplayer: () => void;
   onOpenLeaderboard: () => void;
 }
 
@@ -32,6 +33,7 @@ export function TitleOverlay({
   onMasterVolumeChange,
   onMusicVolumeChange,
   onStart,
+  onOpenMultiplayer,
   onOpenLeaderboard,
 }: TitleOverlayProps) {
   const selectClass = (classId: OperatorClassId) => {
@@ -134,6 +136,23 @@ export function TitleOverlay({
               }}
             >
               ИГРАТЬ
+            </button>
+
+            <button
+              type="button"
+              data-multiplayer="true"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenMultiplayer();
+              }}
+              className="pointer-events-auto flex cursor-pointer items-center gap-2 border-2 border-[#44d7f5] bg-[#14272e]/95 px-5 py-3 text-sm font-extrabold tracking-[0.16em] text-[#e8f8fc] transition-transform duration-150 hover:scale-[1.03] hover:bg-[#1b3640] active:scale-[0.98]"
+              style={{
+                borderRadius: '2px',
+                boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+              }}
+            >
+              <Users className="h-4 w-4 text-[#44d7f5]" />
+              МУЛЬТИПЛЕЕР
             </button>
 
             <button

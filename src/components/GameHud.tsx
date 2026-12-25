@@ -183,40 +183,107 @@ export function GameHud({
         </div>
       )}
 
-      {/* Wave Banner (top-center clear of Radar Tower dish) */}
+      {/* Wave Banner (top-center clear of Radar Tower dish and top-left HUD) */}
       {hud.waveBannerText && !hud.bossActive && (
-        <div className="fixed left-1/2 top-5 z-20 -translate-x-1/2 border-y border-[#e0a23b]/75 bg-[#14181a]/86 px-8 py-2">
-          <div className="hud-label text-xl font-extrabold tracking-[0.22em] text-[#f0ebe0]">
+        <div className="fixed left-1/2 top-5 z-20 max-w-[36vw] -translate-x-1/2 border-y border-[#e0a23b]/75 bg-[#14181a]/86 px-6 py-1.5 text-center">
+          <div className="hud-label truncate text-base font-extrabold tracking-[0.2em] text-[#f0ebe0] md:text-lg">
             {hud.waveBannerText}
           </div>
         </div>
       )}
 
-      {/* Top-Left Cluster: Minimap + Wave & Score */}
-      <div className="fixed left-4 top-4 flex items-start gap-3">
-        <Minimap hud={hud} />
-        <div className="flex flex-col gap-2 pt-0.5">
-          <div className="flex items-baseline gap-2.5 border-l-2 border-[#d99b38] bg-[#14181a]/75 px-3 py-1">
-            <div>
-              <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ВОЛНА</div>
-              <div className="hud-num text-2xl font-extrabold leading-none text-[#f0ebe0]">
-                {hud.wave}<span className="text-sm text-[#d6c9aa]/70">/{hud.totalWaves}</span>
-              </div>
-            </div>
-            <div className="h-6 w-px bg-[#d6c9aa]/25" />
-            <div>
-              <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ВРАГИ</div>
-              <div className="hud-num text-2xl font-extrabold leading-none text-[#e85540]">
-                {hud.enemiesRemaining}
-              </div>
-            </div>
+      {/* Center-screen Multiplayer Respawn Countdown Overlay */}
+      {hud.multiplayer && hud.respawnRemaining > 0 && (
+        <div className="fixed left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 border-2 border-[#e04836] bg-[#14181a]/92 px-8 py-4 text-center">
+          <div className="hud-label text-[11px] font-extrabold tracking-[0.2em] text-[#e04836]">
+            ВЫБЫЛ ИЗ СТРОЯ
           </div>
-
-          <div className="border-l-2 border-[#ebe4d4]/50 bg-[#14181a]/75 px-3 py-1">
-            <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ОЧКИ</div>
-            <div className="hud-num text-xl font-extrabold leading-none text-[#f0ebe0]">{hud.score}</div>
+          <div className="mt-1 text-lg font-extrabold tracking-[0.12em] text-[#f0ebe0]">
+            ВОЗРОЖДЕНИЕ ЧЕРЕЗ{' '}
+            <span className="hud-num text-[#f0b93c]">{hud.respawnRemaining.toFixed(1)}</span> С
           </div>
         </div>
+      )}
+
+      {/* Top-Left Cluster: Minimap + Wave/Multiplayer & Live Scoreboard */}
+      <div className="fixed left-4 top-4 flex flex-col items-start gap-2.5">
+        <div className="flex items-start gap-3">
+          <Minimap hud={hud} />
+          <div className="flex flex-col gap-2 pt-0.5">
+            {hud.multiplayer ? (
+              <div className="flex items-baseline gap-2.5 border-l-2 border-[#44d7f5] bg-[#14181a]/80 px-3 py-1">
+                <div>
+                  <div className="hud-label text-[10px] font-bold text-[#44d7f5]">СЕТЕВОЙ БОЙ</div>
+                  <div className="max-w-[118px] truncate text-xs font-extrabold leading-tight text-[#f0ebe0]">
+                    {hud.multiplayerRoomName || hud.multiplayerRoomId}
+                  </div>
+                </div>
+                <div className="h-6 w-px bg-[#d6c9aa]/25" />
+                <div>
+                  <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ПРОТИВНИКИ</div>
+                  <div className="hud-num text-2xl font-extrabold leading-none text-[#e85540]">
+                    {hud.enemiesRemaining}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-baseline gap-2.5 border-l-2 border-[#d99b38] bg-[#14181a]/75 px-3 py-1">
+                <div>
+                  <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ВОЛНА</div>
+                  <div className="hud-num text-2xl font-extrabold leading-none text-[#f0ebe0]">
+                    {hud.wave}<span className="text-sm text-[#d6c9aa]/70">/{hud.totalWaves}</span>
+                  </div>
+                </div>
+                <div className="h-6 w-px bg-[#d6c9aa]/25" />
+                <div>
+                  <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ВРАГИ</div>
+                  <div className="hud-num text-2xl font-extrabold leading-none text-[#e85540]">
+                    {hud.enemiesRemaining}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="border-l-2 border-[#ebe4d4]/50 bg-[#14181a]/75 px-3 py-1">
+              <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ОЧКИ</div>
+              <div className="hud-num text-xl font-extrabold leading-none text-[#f0ebe0]">{hud.score}</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Multiplayer Scoreboard */}
+        {hud.multiplayer && hud.multiplayerPlayers.length > 0 && (
+          <div
+            className="w-[248px] border border-[#d6c9aa]/28 bg-[#14181a]/82 px-2.5 py-2"
+            style={{ borderRadius: '3px' }}
+          >
+            <div className="mb-1 flex items-center justify-between border-b border-[#d6c9aa]/15 pb-1 text-[9.5px] font-extrabold tracking-[0.14em] text-[#44d7f5]">
+              <span>ИГРОКИ ({hud.multiplayerPlayers.length})</span>
+              <span className="text-[#d6c9aa]/70">У/С · ОЧКИ</span>
+            </div>
+            <div className="flex flex-col gap-1">
+              {hud.multiplayerPlayers.slice(0, 6).map((row, idx) => (
+                <div
+                  key={row.id}
+                  className={`flex items-center justify-between gap-2 text-[11px] font-bold ${
+                    row.isLocal ? 'text-[#44d7f5]' : 'text-[#ebe4d4]'
+                  } ${!row.alive ? 'opacity-55' : ''}`}
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="hud-num text-[10px] text-[#d6c9aa]/65">{idx + 1}.</span>
+                    <span className="truncate">{row.name}</span>
+                  </div>
+                  <div className="hud-num shrink-0 text-[10.5px]">
+                    <span className="text-[#d6c9aa]/80">
+                      {row.kills}/{row.deaths}
+                    </span>
+                    <span className="ml-2 font-extrabold text-[#f0b93c]">{row.score}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Top-Right Utility Controls + Kill Feed */}
@@ -251,19 +318,21 @@ export function GameHud({
           >
             {hud.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Перезапустить"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onRestart();
-            }}
-            className="pointer-events-auto flex h-9 w-9 cursor-pointer items-center justify-center border border-[#d6c9aa]/35 bg-[#14181a]/80 text-[#ebe4d4] hover:border-[#d99b38] hover:text-[#d99b38]"
-            style={{ borderRadius: '3px' }}
-          >
-            <RotateCcw className="h-4 w-4" />
-          </button>
+          {!hud.multiplayer && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Перезапустить"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRestart();
+              }}
+              className="pointer-events-auto flex h-9 w-9 cursor-pointer items-center justify-center border border-[#d6c9aa]/35 bg-[#14181a]/80 text-[#ebe4d4] hover:border-[#d99b38] hover:text-[#d99b38]"
+              style={{ borderRadius: '3px' }}
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             tabIndex={-1}

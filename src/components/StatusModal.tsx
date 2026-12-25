@@ -32,9 +32,11 @@ export function StatusModal({
 }: StatusModalProps) {
   const isPause = hud.phase === 'paused';
   const isVictory = hud.phase === 'victory';
+  const isMp = hud.multiplayer;
+  const localMpRow = isMp ? hud.multiplayerPlayers.find((p) => p.isLocal) : undefined;
 
   const heading = isPause ? 'ПАУЗА' : isVictory ? 'СЕКТОР ЗАЧИЩЕН' : 'ПОРАЖЕНИЕ';
-  const accent = isPause ? '#d99b38' : isVictory ? '#58c97a' : '#e04836';
+  const accent = isPause ? (isMp ? '#44d7f5' : '#d99b38') : isVictory ? '#58c97a' : '#e04836';
 
   return (
     <div
@@ -53,16 +55,43 @@ export function StatusModal({
         }}
       >
         <div
-          className="hud-label text-xs font-bold tracking-[0.26em]"
+          className="hud-label text-xs font-bold tracking-[0.22em]"
           style={{ color: accent }}
         >
-          {isPause ? 'СЕКТОР «ЗАРЯ»' : isVictory ? 'ОПЕРАЦИЯ ВЫПОЛНЕНА' : 'БОЕВАЯ ПОТЕРЯ'}
+          {isPause
+            ? isMp
+              ? `СЕТЕВОЙ МАТЧ · ${hud.multiplayerRoomName || hud.multiplayerRoomId}`
+              : 'СЕКТОР «ЗАРЯ»'
+            : isVictory
+            ? 'ОПЕРАЦИЯ ВЫПОЛНЕНА'
+            : 'БОЕВАЯ ПОТЕРЯ'}
         </div>
         <h2 className="mt-1 text-4xl font-extrabold tracking-[0.08em] text-[#f0ebe0]">{heading}</h2>
 
         {/* 3 tabular-nums outcome stat tiles */}
         <div className="mt-5 grid grid-cols-3 gap-2.5 border-y border-[#d6c9aa]/20 py-4">
-          {isVictory ? (
+          {isMp ? (
+            <>
+              <div>
+                <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/70">УБИЙСТВА</div>
+                <div className="hud-num mt-1 text-2xl font-extrabold text-[#f0ebe0]">
+                  {localMpRow?.kills ?? hud.kills}
+                </div>
+              </div>
+              <div>
+                <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/70">СМЕРТИ</div>
+                <div className="hud-num mt-1 text-2xl font-extrabold text-[#e85540]">
+                  {localMpRow?.deaths ?? 0}
+                </div>
+              </div>
+              <div>
+                <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/70">ОЧКИ</div>
+                <div className="hud-num mt-1 text-2xl font-extrabold text-[#f0b93c]">
+                  {localMpRow?.score ?? hud.score}
+                </div>
+              </div>
+            </>
+          ) : isVictory ? (
             <>
               <div>
                 <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/70">ВРЕМЯ</div>
@@ -97,9 +126,41 @@ export function StatusModal({
           )}
         </div>
 
+        {/* Live Multiplayer Match Table */}
+        {isMp && hud.multiplayerPlayers.length > 0 && (
+          <div className="mt-3 max-h-[150px] overflow-y-auto border border-[#d6c9aa]/18 bg-[#131719] px-3 py-2 text-left">
+            <div className="mb-1 flex justify-between text-[9.5px] font-extrabold tracking-[0.14em] text-[#44d7f5]">
+              <span>ТАБЛИЦА МАТЧА</span>
+              <span className="text-[#d6c9aa]/70">У/С · ОЧКИ</span>
+            </div>
+            {hud.multiplayerPlayers.map((row, idx) => (
+              <div
+                key={row.id}
+                className={`flex items-center justify-between border-b border-[#d6c9aa]/10 py-1 text-xs font-bold last:border-b-0 ${
+                  row.isLocal ? 'text-[#44d7f5]' : 'text-[#ebe4d4]'
+                }`}
+              >
+                <span className="truncate">
+                  {idx + 1}. {row.name}
+                </span>
+                <span className="hud-num shrink-0">
+                  <span className="text-[#d6c9aa]/75">
+                    {row.kills}/{row.deaths}
+                  </span>
+                  <span className="ml-3 font-extrabold text-[#f0b93c]">{row.score}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="mt-2 text-[11px] font-semibold tracking-[0.14em] text-[#d6c9aa]/70">
           КЛАСС: <span className="text-[#f0ebe0]">{hud.className}</span>
-          {' · '}РЕКОРД: <span className="hud-num text-[#f0ebe0]">{hud.bestScore}</span>
+          {!isMp && (
+            <>
+              {' · '}РЕКОРД: <span className="hud-num text-[#f0ebe0]">{hud.bestScore}</span>
+            </>
+          )}
           {!isPause && (
             <>
               {' · '}УРОН: <span className="hud-num text-[#f0ebe0]">{hud.damageTaken}</span>
@@ -188,7 +249,7 @@ export function StatusModal({
           )}
 
           <div className="flex gap-2.5">
-            {isPause && (
+            {isPause && !isMp && (
               <button
                 type="button"
                 onClick={onRestart}
@@ -213,7 +274,7 @@ export function StatusModal({
               className="flex-1 cursor-pointer border border-[#d6c9aa]/35 bg-[#262c30] py-2 text-xs font-bold tracking-[0.14em] text-[#ebe4d4] hover:border-[#d99b38]"
               style={{ borderRadius: '2px' }}
             >
-              В МЕНЮ
+              {isMp ? 'ВЫЙТИ В МЕНЮ' : 'В МЕНЮ'}
             </button>
           </div>
         </div>

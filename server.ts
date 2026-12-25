@@ -1,8 +1,11 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WebSocket, WebSocketServer } from 'ws';
 import {
   buildPublicGamePushConfig,
   callGamePushGraphQL,
@@ -12,6 +15,10 @@ import {
   sanitizeScoreSubmission,
   verifyGamePushWebhookSignature,
 } from './src/server/gamepush.ts';
+import {
+  MultiplayerRoomManager,
+  type ServerWeaponId,
+} from './src/server/multiplayer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,6 +26,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const store = new GamePushServerStore(path.join(__dirname, '.data', 'gamepush-store.json'));
+const roomManager = new MultiplayerRoomManager();
 
 function getServerEnv() {
   return {
@@ -235,6 +243,13 @@ async function createApp() {
     return res.json({ ok: true, syncedToGamePush, profile: saved });
   });
 
+  app.get('/api/multiplayer/rooms', (_req, res) => {
+    res.json({
+      ok: true,
+      rooms: roomManager.listRooms(),
+    });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -259,7 +274,223 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws/multiplayer',
+    maxPayload: 8192,
+  });
+
+  interface ClientMeta {
+    playerId: string;
+    roomId: string | null;
+    isAlive: boolean;
+  }
+
+  const clients = new Map<WebSocket, ClientMeta>();
+
+  function sendJson(ws: WebSocket, payload: unknown) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }
+
+  function broadcastToRoom(roomId: string, payload: unknown, exclude?: WebSocket) {
+    const serialized = JSON.stringify(payload);
+    for (const [sock, meta] of clients.entries()) {
+      if (sock !== exclude && meta.roomId === roomId && sock.readyState === WebSocket.OPEN) {
+        sock.send(serialized);
+      }
+    }
+  }
+
+  function detachClientFromRoom(ws: WebSocket, meta: ClientMeta) {
+    if (!meta.roomId) return;
+    const prevRoomId = meta.roomId;
+    meta.roomId = null;
+    const res = roomManager.leaveRoom(prevRoomId, meta.playerId);
+    if (res.removed) {
+      broadcastToRoom(prevRoomId, {
+        type: 'player:left',
+        roomId: prevRoomId,
+        playerId: meta.playerId,
+      });
+    }
+  }
+
+  wss.on('connection', (ws) => {
+    const meta: ClientMeta = {
+      playerId: crypto.randomUUID().slice(0, 12),
+      roomId: null,
+      isAlive: true,
+    };
+    clients.set(ws, meta);
+
+    ws.on('pong', () => {
+      meta.isAlive = true;
+    });
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        const text = typeof raw === 'string' ? raw : raw.toString('utf8');
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object') return;
+        msg = parsed as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = typeof msg.type === 'string' ? msg.type : '';
+
+      if (type === 'ping') {
+        sendJson(ws, { type: 'pong', ts: Date.now() });
+        return;
+      }
+
+      if (type === 'join') {
+        detachClientFromRoom(ws, meta);
+        const joined = roomManager.joinRoom({
+          roomId: typeof msg.roomId === 'string' ? msg.roomId : 'arena-1',
+          roomName: typeof msg.roomName === 'string' ? msg.roomName : undefined,
+          playerId: meta.playerId,
+          playerName: msg.playerName,
+          classId: msg.classId,
+          weaponId: msg.weaponId,
+        });
+        if (!joined.ok) {
+          sendJson(ws, { type: 'error', error: joined.reason });
+          return;
+        }
+        meta.roomId = joined.roomId;
+        sendJson(ws, {
+          type: 'welcome',
+          playerId: meta.playerId,
+          roomId: joined.roomId,
+          roomName: joined.roomName,
+          player: joined.player,
+          players: joined.players,
+        });
+        broadcastToRoom(
+          joined.roomId,
+          {
+            type: 'player:joined',
+            roomId: joined.roomId,
+            player: joined.player,
+          },
+          ws
+        );
+        return;
+      }
+
+      if (type === 'leave') {
+        detachClientFromRoom(ws, meta);
+        return;
+      }
+
+      if (!meta.roomId) return;
+
+      if (type === 'state') {
+        const updated = roomManager.updatePlayerState(meta.roomId, meta.playerId, msg);
+        if (updated) {
+          broadcastToRoom(
+            meta.roomId,
+            {
+              type: 'player:state',
+              player: updated,
+            },
+            ws
+          );
+        }
+        return;
+      }
+
+      if (type === 'shot') {
+        const res = roomManager.processShot(meta.roomId, meta.playerId, {
+          weaponId: (typeof msg.weaponId === 'string' ? msg.weaponId : 'rifle') as ServerWeaponId,
+          muzzle: msg.muzzle as { x: number; y: number; z: number } | undefined,
+          end: msg.end as { x: number; y: number; z: number } | undefined,
+          hits: Array.isArray(msg.hits) ? (msg.hits as Array<{ targetPlayerId: string; isHead?: boolean }>) : undefined,
+        });
+        if (!res.accepted) return;
+
+        broadcastToRoom(
+          meta.roomId,
+          {
+            type: 'player:shot',
+            shooterId: meta.playerId,
+            weaponId: res.weaponId,
+            muzzle: res.muzzle,
+            end: res.end,
+          },
+          ws
+        );
+
+        for (const ev of res.events) {
+          broadcastToRoom(meta.roomId, {
+            type: ev.killed ? 'player:killed' : 'player:damaged',
+            roomId: meta.roomId,
+            event: ev,
+          });
+        }
+        return;
+      }
+
+      if (type === 'explosion') {
+        const res = roomManager.processExplosion(
+          meta.roomId,
+          meta.playerId,
+          (msg.origin as { x: number; y: number; z: number }) || { x: 0, y: 0.5, z: 0 }
+        );
+        if (!res.accepted) return;
+        for (const ev of res.events) {
+          broadcastToRoom(meta.roomId, {
+            type: ev.killed ? 'player:killed' : 'player:damaged',
+            roomId: meta.roomId,
+            event: ev,
+          });
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      detachClientFromRoom(ws, meta);
+      clients.delete(ws);
+    });
+
+    ws.on('error', () => {
+      detachClientFromRoom(ws, meta);
+      clients.delete(ws);
+    });
+  });
+
+  const heartbeatInterval = setInterval(() => {
+    for (const [sock, meta] of clients.entries()) {
+      if (!meta.isAlive) {
+        detachClientFromRoom(sock, meta);
+        clients.delete(sock);
+        sock.terminate();
+        continue;
+      }
+      meta.isAlive = false;
+      sock.ping();
+    }
+  }, 20_000);
+  heartbeatInterval.unref();
+
+  const respawnInterval = setInterval(() => {
+    const respawned = roomManager.tickRespawns(Date.now());
+    for (const item of respawned) {
+      broadcastToRoom(item.roomId, {
+        type: 'player:respawned',
+        roomId: item.roomId,
+        player: item.player,
+      });
+    }
+  }, 250);
+  respawnInterval.unref();
+
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Sector Zarya server listening on http://0.0.0.0:${PORT}`);
   });
 }
