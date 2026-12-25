@@ -91,6 +91,16 @@ export interface TextureBundle {
   puddleAlphaMap: THREE.CanvasTexture;
   camoMap: THREE.CanvasTexture;
   camoNormal: THREE.CanvasTexture;
+  spetsnazCamoMap: THREE.CanvasTexture;
+  spetsnazCamoNormal: THREE.CanvasTexture;
+  vestCorduraMap: THREE.CanvasTexture;
+  vestCorduraNormal: THREE.CanvasTexture;
+  altynHelmetMap: THREE.CanvasTexture;
+  altynHelmetNormal: THREE.CanvasTexture;
+  balaclavaKnitMap: THREE.CanvasTexture;
+  balaclavaKnitNormal: THREE.CanvasTexture;
+  spetsnazFaceMap: THREE.CanvasTexture;
+  bootLeatherMap: THREE.CanvasTexture;
   dashboardMap: THREE.CanvasTexture;
   solarPanelMap: THREE.CanvasTexture;
   windowFacadeMap: THREE.CanvasTexture;
@@ -639,6 +649,469 @@ export function createTextureBundle(maxAnisotropy: number): TextureBundle {
   const camoMap = track(configureTex(cmC, true, aniso, 2, 2));
   const camoNormal = track(configureTex(heightToNormalCanvas(cmBC, 2.0), false, aniso, 2, 2));
 
+  // 16b. Bright-balanced Russian Spetsnaz olive-khaki-gray multicam fatigues (prevents crushed black silhouettes)
+  const [scC, scCtx] = makeCanvas(512);
+  const [scBC, scBCtx] = makeCanvas(512);
+  const rngSc = mulberry32(1319);
+  scCtx.fillStyle = '#8b8e7b';
+  scCtx.fillRect(0, 0, 512, 512);
+  scBCtx.fillStyle = '#808080';
+  scBCtx.fillRect(0, 0, 512, 512);
+  const spetsSwatches = ['#686e5a', '#9ea08b', '#555a49', '#b2ae96', '#79725c', '#4c5243', '#8c8a74'];
+  // Organic blotchy Russian moss / A-TACS FG layered patches
+  for (let i = 0; i < 420; i++) {
+    const cx = rngSc() * 512;
+    const cy = rngSc() * 512;
+    const rx = 18 + rngSc() * 56;
+    const ry = 10 + rngSc() * 34;
+    const rot = rngSc() * Math.PI;
+    const col = spetsSwatches[Math.floor(rngSc() * spetsSwatches.length)];
+    scCtx.fillStyle = col;
+    scCtx.globalAlpha = 0.42 + rngSc() * 0.36;
+    for (const ox of [-512, 0, 512]) {
+      for (const oy of [-512, 0, 512]) {
+        if (cx + ox + rx < 0 || cx + ox - rx > 512 || cy + oy + ry < 0 || cy + oy - ry > 512) continue;
+        scCtx.beginPath();
+        scCtx.ellipse(cx + ox, cy + oy, rx * 0.5, ry * 0.5, rot, 0, Math.PI * 2);
+        scCtx.fill();
+      }
+    }
+  }
+  // Finer dark/tan tactical micro-specks
+  for (let i = 0; i < 720; i++) {
+    const cx = rngSc() * 512;
+    const cy = rngSc() * 512;
+    const rx = 4 + rngSc() * 14;
+    const ry = 3 + rngSc() * 10;
+    scCtx.fillStyle = rngSc() > 0.48 ? '#474c3e' : '#bcb7a0';
+    scCtx.globalAlpha = 0.45 + rngSc() * 0.3;
+    scCtx.beginPath();
+    scCtx.ellipse(cx, cy, rx * 0.5, ry * 0.5, rngSc() * Math.PI, 0, Math.PI * 2);
+    scCtx.fill();
+  }
+  scCtx.globalAlpha = 1;
+  // Ripstop grid weave & subtle cloth wrinkle folds
+  for (let i = 0; i < 512; i += 4) {
+    const strong = i % 16 === 0;
+    scCtx.fillStyle = strong ? 'rgba(20,22,18,0.10)' : 'rgba(255,252,240,0.035)';
+    scCtx.fillRect(i, 0, 1, 512);
+    scCtx.fillRect(0, i, 512, 1);
+    scBCtx.fillStyle = strong ? '#545454' : '#969696';
+    scBCtx.fillRect(i, 0, 1, 512);
+    scBCtx.fillRect(0, i, 512, 1);
+  }
+  for (let i = 0; i < 28; i++) {
+    const y = rngSc() * 512;
+    const h = 14 + rngSc() * 26;
+    const g = scCtx.createLinearGradient(0, y - h, 0, y + h);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.5, rngSc() > 0.5 ? 'rgba(28,28,22,0.12)' : 'rgba(220,218,200,0.08)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    scCtx.fillStyle = g;
+    scCtx.fillRect(0, y - h, 512, h * 2);
+    const bg = scBCtx.createLinearGradient(0, y - h, 0, y + h);
+    bg.addColorStop(0, 'rgba(128,128,128,0)');
+    bg.addColorStop(0.5, rngSc() > 0.5 ? 'rgba(205,205,205,0.42)' : 'rgba(55,55,55,0.42)');
+    bg.addColorStop(1, 'rgba(128,128,128,0)');
+    scBCtx.fillStyle = bg;
+    scBCtx.fillRect(0, y - h, 512, h * 2);
+  }
+  const spetsnazCamoMap = track(configureTex(scC, true, aniso, 2, 2));
+  const spetsnazCamoNormal = track(configureTex(heightToNormalCanvas(scBC, 2.2), false, aniso, 2, 2));
+
+  // 16c. Olive-khaki-gray Cordura MOLLE plate carrier texture (horizontal PALS webbing + vertical bar-tacks)
+  const [vcC, vcCtx] = makeCanvas(512);
+  const [vcBC, vcBCtx] = makeCanvas(512);
+  const rngVc = mulberry32(1327);
+  vcCtx.fillStyle = '#8b887a';
+  vcCtx.fillRect(0, 0, 512, 512);
+  vcBCtx.fillStyle = '#747474';
+  vcBCtx.fillRect(0, 0, 512, 512);
+  // Subtle canvas noise & dirt/wear mottling
+  for (let i = 0; i < 4200; i++) {
+    const x = rngVc() * 512;
+    const y = rngVc() * 512;
+    const s = 1 + rngVc() * 3.5;
+    const light = rngVc() > 0.5;
+    vcCtx.fillStyle = light ? 'rgba(218,214,198,0.08)' : 'rgba(42,40,32,0.10)';
+    vcCtx.fillRect(x, y, s, s);
+    vcBCtx.fillStyle = light ? 'rgba(155,155,155,0.22)' : 'rgba(90,90,90,0.22)';
+    vcBCtx.fillRect(x, y, s, s);
+  }
+  // Fine Cordura weave
+  for (let i = 0; i < 512; i += 3) {
+    vcCtx.fillStyle = 'rgba(30,28,22,0.05)';
+    vcCtx.fillRect(i, 0, 1, 512);
+    vcCtx.fillRect(0, i, 512, 1);
+  }
+  // Horizontal MOLLE webbing rows with deep bottom shadow and vertical stitch bar-tacks
+  for (let y = 32; y < 500; y += 64) {
+    // Drop shadow beneath webbing strap
+    vcCtx.fillStyle = 'rgba(28,26,20,0.34)';
+    vcCtx.fillRect(0, y + 26, 512, 8);
+    // Main khaki-olive strap
+    vcCtx.fillStyle = '#7c7a6b';
+    vcCtx.fillRect(0, y, 512, 26);
+    vcCtx.fillStyle = 'rgba(214,210,192,0.16)';
+    vcCtx.fillRect(0, y, 512, 4);
+    vcBCtx.fillStyle = '#bcbcbc';
+    vcBCtx.fillRect(0, y, 512, 26);
+    vcBCtx.fillStyle = '#383838';
+    vcBCtx.fillRect(0, y + 26, 512, 6);
+    // Vertical bar-tack stitches every 64px
+    for (let x = 32; x < 512; x += 64) {
+      vcCtx.fillStyle = 'rgba(30,28,22,0.52)';
+      vcCtx.fillRect(x - 2, y + 2, 4, 22);
+      vcCtx.fillStyle = 'rgba(195,190,170,0.35)';
+      vcCtx.fillRect(x + 2, y + 3, 1, 20);
+      vcBCtx.fillStyle = '#343434';
+      vcBCtx.fillRect(x - 2, y, 4, 26);
+    }
+  }
+  // Perimeter subtle fabric wear
+  const vestCorduraMap = track(configureTex(vcC, true, aniso, 2.5, 2.5));
+  const vestCorduraNormal = track(configureTex(heightToNormalCanvas(vcBC, 2.4), false, aniso, 2.5, 2.5));
+
+  // 16d. Quilted Altyn / K6-3 helmet cover texture (6 vertical stitched panels + cloth sheen)
+  const [ahC, ahCtx] = makeCanvas(512);
+  const [ahBC, ahBCtx] = makeCanvas(512);
+  const rngAh = mulberry32(1333);
+  ahCtx.fillStyle = '#7d7c70';
+  ahCtx.fillRect(0, 0, 512, 512);
+  ahBCtx.fillStyle = '#a0a0a0';
+  ahBCtx.fillRect(0, 0, 512, 512);
+  // Subtle olive-khaki tonal variation across 8 quilted gores
+  const panelCount = 8;
+  const pw = 512 / panelCount;
+  for (let p = 0; p < panelCount; p++) {
+    const shade = (rngAh() - 0.5) * 14;
+    const g = ahCtx.createLinearGradient(p * pw, 0, (p + 1) * pw, 0);
+    g.addColorStop(0, `rgb(${102 + shade},${101 + shade},${91 + shade})`);
+    g.addColorStop(0.18, `rgb(${130 + shade},${129 + shade},${118 + shade})`);
+    g.addColorStop(0.5, `rgb(${136 + shade},${135 + shade},${123 + shade})`);
+    g.addColorStop(0.82, `rgb(${128 + shade},${127 + shade},${116 + shade})`);
+    g.addColorStop(1, `rgb(${98 + shade},${97 + shade},${88 + shade})`);
+    ahCtx.fillStyle = g;
+    ahCtx.fillRect(p * pw, 0, pw, 512);
+
+    const bg = ahBCtx.createLinearGradient(p * pw, 0, (p + 1) * pw, 0);
+    bg.addColorStop(0, '#2e2e2e');
+    bg.addColorStop(0.15, '#c8c8c8');
+    bg.addColorStop(0.5, '#eaeaea');
+    bg.addColorStop(0.85, '#c8c8c8');
+    bg.addColorStop(1, '#2e2e2e');
+    ahBCtx.fillStyle = bg;
+    ahBCtx.fillRect(p * pw, 0, pw, 512);
+
+    // Crisp double stitch line down seam
+    ahCtx.strokeStyle = 'rgba(218,214,198,0.42)';
+    ahCtx.lineWidth = 2;
+    ahCtx.setLineDash([6, 4]);
+    ahCtx.beginPath();
+    ahCtx.moveTo(p * pw + 5, 0);
+    ahCtx.lineTo(p * pw + 5, 512);
+    ahCtx.moveTo((p + 1) * pw - 5, 0);
+    ahCtx.lineTo((p + 1) * pw - 5, 512);
+    ahCtx.stroke();
+    ahCtx.setLineDash([]);
+  }
+  // Fine twill cloth weave over helmet cover
+  for (let i = 0; i < 3200; i++) {
+    const x = rngAh() * 512;
+    const y = rngAh() * 512;
+    ahCtx.fillStyle = rngAh() > 0.5 ? 'rgba(255,255,240,0.04)' : 'rgba(22,22,18,0.05)';
+    ahCtx.fillRect(x, y, 2, 2);
+  }
+  // Lower padded brim band shading
+  const brimG = ahCtx.createLinearGradient(0, 410, 0, 512);
+  brimG.addColorStop(0, 'rgba(30,28,24,0)');
+  brimG.addColorStop(0.4, 'rgba(30,28,24,0.34)');
+  brimG.addColorStop(0.65, 'rgba(155,152,140,0.22)');
+  brimG.addColorStop(1, 'rgba(24,22,18,0.42)');
+  ahCtx.fillStyle = brimG;
+  ahCtx.fillRect(0, 410, 512, 102);
+  const altynHelmetMap = track(configureTex(ahC, true, aniso, 1, 1));
+  const altynHelmetNormal = track(configureTex(heightToNormalCanvas(ahBC, 2.2), false, aniso, 1, 1));
+
+  // 16e. Charcoal knit wool balaclava texture (subtle vertical rib weave so head never looks flat black)
+  const [bk2C, bk2Ctx] = makeCanvas(256);
+  const [bk2BC, bk2BCtx] = makeCanvas(256);
+  const rngBk = mulberry32(1341);
+  bk2Ctx.fillStyle = '#2d3034';
+  bk2Ctx.fillRect(0, 0, 256, 256);
+  bk2BCtx.fillStyle = '#808080';
+  bk2BCtx.fillRect(0, 0, 256, 256);
+  for (let x = 0; x < 256; x += 4) {
+    bk2Ctx.fillStyle = x % 8 === 0 ? 'rgba(80,84,92,0.24)' : 'rgba(12,14,16,0.28)';
+    bk2Ctx.fillRect(x, 0, 2, 256);
+    bk2BCtx.fillStyle = x % 8 === 0 ? '#a8a8a8' : '#505050';
+    bk2BCtx.fillRect(x, 0, 2, 256);
+  }
+  for (let y = 0; y < 256; y += 6) {
+    bk2Ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    bk2Ctx.fillRect(0, y, 256, 2);
+  }
+  for (let i = 0; i < 1400; i++) {
+    bk2Ctx.fillStyle = rngBk() > 0.5 ? 'rgba(92,96,104,0.08)' : 'rgba(10,12,14,0.12)';
+    bk2Ctx.fillRect(rngBk() * 256, rngBk() * 256, 2, 2);
+  }
+  const balaclavaKnitMap = track(configureTex(bk2C, true, aniso, 2, 2));
+  const balaclavaKnitNormal = track(configureTex(heightToNormalCanvas(bk2BC, 1.8), false, aniso, 2, 2));
+
+  // 16f. High-detail Spetsnaz 3-hole balaclava front face texture (realistic eyes, brows, nose bridge, lips)
+  // Painted onto a front-facing curved face patch (UV centered at 0.5, 0.5)
+  const [fcC, fcCtx] = makeCanvas(512);
+  const rngFc = mulberry32(1355);
+  // Base charcoal knit wool matching balaclavaKnitMap
+  fcCtx.fillStyle = '#2b2e33';
+  fcCtx.fillRect(0, 0, 512, 512);
+  for (let x = 0; x < 512; x += 6) {
+    fcCtx.fillStyle = x % 12 === 0 ? 'rgba(72,76,84,0.18)' : 'rgba(10,12,14,0.22)';
+    fcCtx.fillRect(x, 0, 3, 512);
+  }
+  // Soft shading modeling nose bridge & cheekbones across the wool
+  const noseGrad = fcCtx.createRadialGradient(256, 270, 12, 256, 285, 130);
+  noseGrad.addColorStop(0, 'rgba(95,98,106,0.38)');
+  noseGrad.addColorStop(0.45, 'rgba(44,47,52,0.12)');
+  noseGrad.addColorStop(1, 'rgba(12,14,18,0.45)');
+  fcCtx.fillStyle = noseGrad;
+  fcCtx.fillRect(0, 0, 512, 512);
+
+  // Subtle stitched seam contour around lower face/chin matching Altyn operator photo
+  fcCtx.strokeStyle = 'rgba(130,134,140,0.32)';
+  fcCtx.lineWidth = 4;
+  fcCtx.beginPath();
+  fcCtx.moveTo(64, 286);
+  fcCtx.quadraticCurveTo(256, 468, 448, 286);
+  fcCtx.stroke();
+  fcCtx.strokeStyle = 'rgba(12,14,16,0.52)';
+  fcCtx.lineWidth = 2.5;
+  fcCtx.beginPath();
+  fcCtx.moveTo(78, 294);
+  fcCtx.quadraticCurveTo(256, 450, 434, 294);
+  fcCtx.stroke();
+
+  // Helper to paint one realistic human eye cutout
+  const drawRealisticEye = (cx: number, cy: number, side: -1 | 1) => {
+    fcCtx.save();
+    // Knit hole shadow rim
+    fcCtx.fillStyle = '#121417';
+    fcCtx.beginPath();
+    fcCtx.ellipse(cx, cy, 74, 38, side * -0.04, 0, Math.PI * 2);
+    fcCtx.fill();
+    // Stitched inner border
+    fcCtx.strokeStyle = 'rgba(94,98,106,0.6)';
+    fcCtx.lineWidth = 3.2;
+    fcCtx.stroke();
+    // Clip to skin opening
+    fcCtx.beginPath();
+    fcCtx.ellipse(cx, cy, 67, 33, side * -0.04, 0, Math.PI * 2);
+    fcCtx.clip();
+
+    // Realistic bright-balanced warm skin gradient inside opening (stays legible under helmet brim)
+    const skinG = fcCtx.createRadialGradient(cx, cy + 5, 10, cx, cy, 70);
+    skinG.addColorStop(0, '#eac4a6');
+    skinG.addColorStop(0.62, '#d5a584');
+    skinG.addColorStop(1, '#8c6048');
+    fcCtx.fillStyle = skinG;
+    fcCtx.fillRect(cx - 80, cy - 46, 160, 92);
+
+    // Expressive dark arched eyebrow peeking right above eye opening
+    fcCtx.strokeStyle = 'rgba(38,26,18,0.88)';
+    fcCtx.lineWidth = 6.5;
+    fcCtx.lineCap = 'round';
+    fcCtx.beginPath();
+    fcCtx.moveTo(cx - side * 56, cy - 17);
+    fcCtx.quadraticCurveTo(cx - side * 8, cy - 28, cx + side * 50, cy - 15);
+    fcCtx.stroke();
+
+    // Upper eyelid crease shadow
+    fcCtx.strokeStyle = 'rgba(92,56,40,0.72)';
+    fcCtx.lineWidth = 3;
+    fcCtx.beginPath();
+    fcCtx.ellipse(cx, cy + 2, 46, 20, side * -0.03, Math.PI * 1.1, Math.PI * 1.9);
+    fcCtx.stroke();
+
+    // Almond eye sclera opening
+    fcCtx.save();
+    fcCtx.beginPath();
+    fcCtx.moveTo(cx - 43, cy + 4);
+    fcCtx.quadraticCurveTo(cx, cy - 19, cx + 43, cy + 4);
+    fcCtx.quadraticCurveTo(cx, cy + 21, cx - 43, cy + 4);
+    fcCtx.closePath();
+    const sclG = fcCtx.createLinearGradient(cx, cy - 15, cx, cy + 18);
+    sclG.addColorStop(0, '#cbd0d4');
+    sclG.addColorStop(0.32, '#f4f2ee');
+    sclG.addColorStop(1, '#dfdcd6');
+    fcCtx.fillStyle = sclG;
+    fcCtx.fill();
+    fcCtx.clip();
+
+    // Soft pink tear duct corner on medial side
+    const ductX = cx - side * 38;
+    fcCtx.fillStyle = 'rgba(192,108,98,0.78)';
+    fcCtx.beginPath();
+    fcCtx.arc(ductX, cy + 4, 6.5, 0, Math.PI * 2);
+    fcCtx.fill();
+
+    // Crisp realistic steel-blue/gray iris
+    const ix = cx;
+    const iy = cy + 2;
+    const irisG = fcCtx.createRadialGradient(ix, iy, 3, ix, iy, 19);
+    irisG.addColorStop(0, '#0e1318');
+    irisG.addColorStop(0.36, '#0e1318');
+    irisG.addColorStop(0.44, '#6084a4');
+    irisG.addColorStop(0.78, '#36526a');
+    irisG.addColorStop(1, '#121d28');
+    fcCtx.fillStyle = irisG;
+    fcCtx.beginPath();
+    fcCtx.arc(ix, iy, 18.5, 0, Math.PI * 2);
+    fcCtx.fill();
+
+    // Fine iris radial fibers
+    fcCtx.strokeStyle = 'rgba(170,202,226,0.38)';
+    fcCtx.lineWidth = 1.1;
+    for (let a = 0; a < 20; a++) {
+      const ang = (a / 20) * Math.PI * 2;
+      fcCtx.beginPath();
+      fcCtx.moveTo(ix + Math.cos(ang) * 8, iy + Math.sin(ang) * 8);
+      fcCtx.lineTo(ix + Math.cos(ang) * 16, iy + Math.sin(ang) * 16);
+      fcCtx.stroke();
+    }
+
+    // Upper-lid shadow cast onto sclera + iris
+    const lidSh = fcCtx.createLinearGradient(cx, cy - 16, cx, cy - 3);
+    lidSh.addColorStop(0, 'rgba(14,16,20,0.44)');
+    lidSh.addColorStop(1, 'rgba(14,16,20,0)');
+    fcCtx.fillStyle = lidSh;
+    fcCtx.fillRect(cx - 46, cy - 18, 92, 16);
+
+    // Bright natural catchlight dot
+    fcCtx.fillStyle = 'rgba(255,255,255,0.96)';
+    fcCtx.beginPath();
+    fcCtx.arc(ix - 5.5, iy - 5, 3.8, 0, Math.PI * 2);
+    fcCtx.fill();
+    fcCtx.restore();
+
+    // Crisp upper & subtle lower eyelashes
+    fcCtx.strokeStyle = 'rgba(20,14,12,0.9)';
+    fcCtx.lineWidth = 3.5;
+    fcCtx.beginPath();
+    fcCtx.moveTo(cx - 43, cy + 4);
+    fcCtx.quadraticCurveTo(cx, cy - 19, cx + 43, cy + 4);
+    fcCtx.stroke();
+
+    fcCtx.strokeStyle = 'rgba(72,46,34,0.56)';
+    fcCtx.lineWidth = 1.8;
+    fcCtx.beginPath();
+    fcCtx.moveTo(cx - 38, cy + 6);
+    fcCtx.quadraticCurveTo(cx, cy + 21, cx + 38, cy + 6);
+    fcCtx.stroke();
+
+    fcCtx.restore();
+  };
+
+  drawRealisticEye(162, 186, -1);
+  drawRealisticEye(350, 186, 1);
+
+  // Sculpted knit nose-bridge center highlight & crease folds between eyes
+  const nbG = fcCtx.createLinearGradient(224, 170, 288, 170);
+  nbG.addColorStop(0, 'rgba(8,10,12,0.52)');
+  nbG.addColorStop(0.5, 'rgba(128,132,140,0.42)');
+  nbG.addColorStop(1, 'rgba(8,10,12,0.52)');
+  fcCtx.fillStyle = nbG;
+  fcCtx.fillRect(224, 152, 64, 146);
+
+  // Subtle knitted nostrils/tip shading right above mouth oval
+  const tipG = fcCtx.createRadialGradient(256, 286, 6, 256, 286, 46);
+  tipG.addColorStop(0, 'rgba(116,120,126,0.34)');
+  tipG.addColorStop(0.6, 'rgba(24,26,30,0.1)');
+  tipG.addColorStop(1, 'rgba(0,0,0,0)');
+  fcCtx.fillStyle = tipG;
+  fcCtx.beginPath();
+  fcCtx.arc(256, 286, 46, 0, Math.PI * 2);
+  fcCtx.fill();
+
+  // Realistic balaclava mouth cutout with skin, stubble & sculpted lips
+  fcCtx.save();
+  fcCtx.fillStyle = '#121417';
+  fcCtx.beginPath();
+  fcCtx.ellipse(256, 356, 92, 38, 0, 0, Math.PI * 2);
+  fcCtx.fill();
+  fcCtx.strokeStyle = 'rgba(94,98,106,0.6)';
+  fcCtx.lineWidth = 3.2;
+  fcCtx.stroke();
+
+  fcCtx.beginPath();
+  fcCtx.ellipse(256, 356, 84, 31, 0, 0, Math.PI * 2);
+  fcCtx.clip();
+
+  const mSkinG = fcCtx.createRadialGradient(256, 356, 12, 256, 356, 86);
+  mSkinG.addColorStop(0, '#e8c0a2');
+  mSkinG.addColorStop(0.65, '#cfa080');
+  mSkinG.addColorStop(1, '#8a5d46');
+  fcCtx.fillStyle = mSkinG;
+  fcCtx.fillRect(156, 314, 200, 88);
+
+  // Subtle light stubble speckles around mouth edge
+  for (let i = 0; i < 280; i++) {
+    fcCtx.fillStyle = 'rgba(42,32,26,0.22)';
+    fcCtx.fillRect(178 + rngFc() * 156, 326 + rngFc() * 64, 1.5, 1.5);
+  }
+  // Upper lip
+  fcCtx.fillStyle = '#aa6e5e';
+  fcCtx.beginPath();
+  fcCtx.moveTo(192, 356);
+  fcCtx.quadraticCurveTo(232, 340, 256, 346);
+  fcCtx.quadraticCurveTo(280, 340, 320, 356);
+  fcCtx.quadraticCurveTo(256, 354, 192, 356);
+  fcCtx.closePath();
+  fcCtx.fill();
+
+  // Lower lip with soft natural highlight
+  const lipG = fcCtx.createLinearGradient(256, 355, 256, 376);
+  lipG.addColorStop(0, '#c28272');
+  lipG.addColorStop(0.45, '#dea492');
+  lipG.addColorStop(1, '#945d4f');
+  fcCtx.fillStyle = lipG;
+  fcCtx.beginPath();
+  fcCtx.moveTo(194, 357);
+  fcCtx.quadraticCurveTo(256, 381, 318, 357);
+  fcCtx.quadraticCurveTo(256, 355, 194, 357);
+  fcCtx.closePath();
+  fcCtx.fill();
+
+  // Mouth parting shadow line
+  fcCtx.strokeStyle = 'rgba(48,24,20,0.88)';
+  fcCtx.lineWidth = 3;
+  fcCtx.beginPath();
+  fcCtx.moveTo(192, 357);
+  fcCtx.quadraticCurveTo(256, 360, 320, 357);
+  fcCtx.stroke();
+  fcCtx.restore();
+
+  const spetsnazFaceMap = track(new THREE.CanvasTexture(fcC));
+  spetsnazFaceMap.colorSpace = THREE.SRGBColorSpace;
+  spetsnazFaceMap.anisotropy = aniso;
+
+  // 16g. Tactical charcoal-olive nubuck boot leather
+  const [blC, blCtx] = makeCanvas(256);
+  const rngBl = mulberry32(1361);
+  blCtx.fillStyle = '#383a38';
+  blCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3200; i++) {
+    const x = rngBl() * 256;
+    const y = rngBl() * 256;
+    blCtx.fillStyle = rngBl() > 0.5 ? 'rgba(92,88,78,0.12)' : 'rgba(14,14,14,0.16)';
+    blCtx.fillRect(x, y, 2, 2);
+  }
+  const dustG = blCtx.createLinearGradient(0, 170, 0, 256);
+  dustG.addColorStop(0, 'rgba(110,98,76,0)');
+  dustG.addColorStop(1, 'rgba(110,98,76,0.34)');
+  blCtx.fillStyle = dustG;
+  blCtx.fillRect(0, 170, 256, 86);
+  const bootLeatherMap = track(configureTex(blC, true, aniso, 1, 1));
+
   // 17. Civilian car dashboard instrument cluster
   const dbC = document.createElement('canvas');
   dbC.width = 512;
@@ -802,6 +1275,16 @@ export function createTextureBundle(maxAnisotropy: number): TextureBundle {
     puddleAlphaMap,
     camoMap,
     camoNormal,
+    spetsnazCamoMap,
+    spetsnazCamoNormal,
+    vestCorduraMap,
+    vestCorduraNormal,
+    altynHelmetMap,
+    altynHelmetNormal,
+    balaclavaKnitMap,
+    balaclavaKnitNormal,
+    spetsnazFaceMap,
+    bootLeatherMap,
     dashboardMap,
     solarPanelMap,
     windowFacadeMap,

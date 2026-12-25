@@ -4,6 +4,7 @@ import {
   buildAllyModel,
   buildCivilianVehicle,
   buildEnemyModel,
+  buildFlagBaseAndFlag,
   buildFuelBarrel,
   buildFuelStorageTank,
   buildJerseyBarrier,
@@ -21,10 +22,14 @@ import {
   buildSmgViewmodel,
   buildSniperViewmodel,
   buildSolarPanelArray,
+  buildTwoHalfDivider,
   buildWorldWeaponPickup,
+  setOperatorCarriedFlag,
+  setOperatorTeamColor,
   type AllyRig,
   type CivilianVehicleRig,
   type EnemyRig,
+  type FlagBaseRig,
   type PlayerLegsRig,
   type PlayerOperatorRig,
   type RadarTowerRig,
@@ -59,6 +64,7 @@ import {
 import { createTextureBundle, type TextureBundle } from './textures';
 import type {
   CameraMode,
+  CtfHudState,
   EnemyArchetype,
   EnemyState,
   GamePhase,
@@ -67,8 +73,11 @@ import type {
   LoadoutConfig,
   MultiplayerDamageEvent,
   MultiplayerPlayerState,
+  MultiplayerRoomMode,
   MultiplayerScoreRow,
+  MultiplayerVehicleState,
   OperatorClassId,
+  TeamId,
   VehicleDef,
   WeaponId,
 } from './types';
@@ -76,6 +85,7 @@ import {
   BARREL_DEFS,
   CONTAINER_STYLES,
   ENEMY_SPAWN_POINTS,
+  FLAG_BASES,
   LAMP_POSTS,
   MAP_COLLIDERS,
   OPERATOR_CLASSES,
@@ -86,6 +96,7 @@ import {
   PLAYER_RADIUS,
   PLAYER_SPAWN,
   PLAYER_SPAWN_YAW,
+  TEAM_COLORS,
   TERRAIN_SIZE,
   TOTAL_WAVES,
   VEHICLE_DEFS,
@@ -148,6 +159,7 @@ interface AllyEntity {
 interface RemotePlayerEntity {
   id: string;
   name: string;
+  team: TeamId;
   classId: OperatorClassId;
   weaponId: WeaponId;
   rig: RemotePlayerRig;
@@ -165,13 +177,16 @@ interface RemotePlayerEntity {
   sliding: boolean;
   sprinting: boolean;
   superSprinting: boolean;
+  vehicleId: string | null;
   hp: number;
   maxHp: number;
   alive: boolean;
   kills: number;
   deaths: number;
   score: number;
+  carryingFlag: TeamId | null;
   stridePhase: number;
+  footstepDistAccum: number;
   hitFlashTimer: number;
   lastBadgeHp: number;
   lastBadgeName: string;
@@ -216,6 +231,13 @@ interface VehicleEntity {
   yaw: number;
   speed: number;
   steerAngle: number;
+  targetX: number;
+  targetZ: number;
+  targetYaw: number;
+  targetSpeed: number;
+  targetSteerAngle: number;
+  driverId: string | null;
+  remoteAudioTimer: number;
   wheelSpin: number;
   suspPitch: number;
   suspRoll: number;
@@ -233,6 +255,7 @@ interface GrenadeProjectile {
   life: number;
   splashRadius: number;
   damage: number;
+  isVisualOnly?: boolean;
 }
 
 interface ParticleSlot {
@@ -292,6 +315,8 @@ export class FpsEngine {
 
   // World rigs & atmospheric objects
   private towerRig!: RadarTowerRig;
+  private twoHalfDividerGroup!: THREE.Group;
+  private flagRigs!: Record<TeamId, FlagBaseRig>;
   private legsRig!: PlayerLegsRig;
   private operatorRig!: PlayerOperatorRig;
   private vehicles: VehicleEntity[] = [];
@@ -320,6 +345,7 @@ export class FpsEngine {
   };
   private classStats: ClassComputedStats = computeClassStats(this.loadout);
   private cameraMode: CameraMode = 'first';
+  private inspectFront = false;
   private savedCameraModeBeforeCar: CameraMode = 'first';
 
   // Viewmodels with arms
@@ -362,17 +388,20 @@ export class FpsEngine {
   private readonly _raycastTargets: THREE.Object3D[] = [];
   private readonly _vehicleObstacles: VehicleObstacle[] = [];
 
-  // Multiplayer state
+  // Multiplayer & CTF state
   private multiplayerMode = false;
   private multiplayerRoomId = '';
   private multiplayerRoomName = '';
+  private multiplayerModeKind: MultiplayerRoomMode = 'ctf';
   private localPlayerId = '';
   private localPlayerName = 'Оперативник';
+  private localPlayerTeam: TeamId | null = null;
   private localPlayerAlive = true;
   private localPlayerRespawnAt = 0;
   private localMpKills = 0;
   private localMpDeaths = 0;
   private localMpScore = 0;
+  private ctfState: CtfHudState | null = null;
   private remotePlayers = new Map<string, RemotePlayerEntity>();
   private mpClient!: MultiplayerClient;
 
@@ -1054,6 +1083,26 @@ export class FpsEngine {
     this.buildPerimeterFence();
     this.buildPineForest();
     this.buildGrassAndPerimeterRocks(rockMat);
+
+    // Two-half CTF boundary line & team flag bases (shown only in multiplayer CTF mode)
+    this.twoHalfDividerGroup = buildTwoHalfDivider();
+    this.twoHalfDividerGroup.visible = false;
+    this.scene.add(this.twoHalfDividerGroup);
+
+    this.flagRigs = {
+      alpha: buildFlagBaseAndFlag('alpha'),
+      bravo: buildFlagBaseAndFlag('bravo'),
+    };
+    for (const team of ['alpha', 'bravo'] as const) {
+      const base = FLAG_BASES[team];
+      const rig = this.flagRigs[team];
+      rig.baseGroup.position.set(base.x, groundHeightAt(base.x, base.z), base.z);
+      rig.flagGroup.position.set(base.x, groundHeightAt(base.x, base.z), base.z);
+      rig.baseGroup.visible = false;
+      rig.flagGroup.visible = false;
+      this.scene.add(rig.baseGroup);
+      this.scene.add(rig.flagGroup);
+    }
   }
 
   private buildAtmosphericDetails() {
@@ -1270,10 +1319,10 @@ export class FpsEngine {
       return seed / 4294967296;
     };
 
-    // Instanced grass/shrub tufts lining road shoulders, yard edges & hillside base
+    // Instanced low grass tufts pushed cleanly away from asphalt/gravel vehicle shoulders
     const grassCount = 260;
-    const tuftGeo = new THREE.ConeGeometry(0.32, 0.72, 5);
-    tuftGeo.translate(0, 0.36, 0);
+    const tuftGeo = new THREE.ConeGeometry(0.24, 0.34, 5);
+    tuftGeo.translate(0, 0.17, 0);
     const tuftMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.01 });
     const grassInst = new THREE.InstancedMesh(tuftGeo, tuftMat, grassCount);
     const gCols = [new THREE.Color(0x2d4421), new THREE.Color(0x3a5228), new THREE.Color(0x4f5a30)];
@@ -1282,13 +1331,13 @@ export class FpsEngine {
       let x = 0;
       let z = 0;
       if (i < 64) {
-        // Road shoulder tufts
+        // Outer field shoulder tufts kept clear of road apron & parked cars
         const side = i % 2 === 0 ? -1 : 1;
-        x = side * (5.2 + rand() * 3.8);
+        x = side * (16.5 + rand() * 8.0);
         z = -18 + rand() * 64;
       } else {
         const a = rand() * Math.PI * 2;
-        const dist = 42 + rand() * 52;
+        const dist = 48 + rand() * 52;
         x = Math.cos(a) * dist;
         z = Math.sin(a) * dist;
       }
@@ -1355,6 +1404,13 @@ export class FpsEngine {
         yaw: vd.yaw,
         speed: 0,
         steerAngle: 0,
+        targetX: vd.x,
+        targetZ: vd.z,
+        targetYaw: vd.yaw,
+        targetSpeed: 0,
+        targetSteerAngle: 0,
+        driverId: null,
+        remoteAudioTimer: 0,
         wheelSpin: 0,
         suspPitch: 0,
         suspRoll: 0,
@@ -1631,6 +1687,63 @@ export class FpsEngine {
     this.remotePlayers.clear();
   }
 
+  private syncCtfWorldVisibility() {
+    const showCtf = this.multiplayerMode && this.multiplayerModeKind === 'ctf';
+    if (this.twoHalfDividerGroup) {
+      this.twoHalfDividerGroup.visible = showCtf;
+    }
+    if (this.flagRigs) {
+      for (const t of ['alpha', 'bravo'] as const) {
+        this.flagRigs[t].baseGroup.visible = showCtf;
+        if (!showCtf) this.flagRigs[t].flagGroup.visible = false;
+      }
+    }
+  }
+
+  private applyCtfState(ctf: CtfHudState | null) {
+    this.ctfState = ctf;
+    this.syncCtfWorldVisibility();
+    if (!ctf || !this.multiplayerMode || this.multiplayerModeKind !== 'ctf') {
+      if (this.operatorRig) setOperatorCarriedFlag(this.operatorRig, null);
+      for (const rp of this.remotePlayers.values()) {
+        rp.carryingFlag = null;
+        setOperatorCarriedFlag(rp.rig, null);
+      }
+      return;
+    }
+
+    for (const team of ['alpha', 'bravo'] as const) {
+      const fs = ctf.flags[team];
+      const rig = this.flagRigs[team];
+      if (!fs || !rig) continue;
+      if (fs.status === 'carried') {
+        rig.flagGroup.visible = false;
+      } else {
+        rig.flagGroup.visible = true;
+        rig.flagGroup.position.set(fs.x, groundHeightAt(fs.x, fs.z), fs.z);
+      }
+    }
+
+    const localCarried: TeamId | null =
+      ctf.flags.alpha.status === 'carried' && ctf.flags.alpha.carrierId === this.localPlayerId
+        ? 'alpha'
+        : ctf.flags.bravo.status === 'carried' && ctf.flags.bravo.carrierId === this.localPlayerId
+        ? 'bravo'
+        : null;
+    setOperatorCarriedFlag(this.operatorRig, localCarried);
+
+    for (const rp of this.remotePlayers.values()) {
+      const rpCarried: TeamId | null =
+        ctf.flags.alpha.status === 'carried' && ctf.flags.alpha.carrierId === rp.id
+          ? 'alpha'
+          : ctf.flags.bravo.status === 'carried' && ctf.flags.bravo.carrierId === rp.id
+          ? 'bravo'
+          : null;
+      rp.carryingFlag = rpCarried;
+      setOperatorCarriedFlag(rp.rig, rpCarried);
+    }
+  }
+
   private createMultiplayerClient(): MultiplayerClient {
     return new MultiplayerClient({
       onWelcome: (payload, isReconnect) => {
@@ -1641,7 +1754,8 @@ export class FpsEngine {
       onPlayerJoined: (p) => {
         if (!this.multiplayerMode || p.id === this.localPlayerId) return;
         this.upsertRemotePlayer(p, true);
-        this.waveBannerText = `В БОЙ ВОШЁЛ: ${p.name}`;
+        const teamTag = this.multiplayerModeKind === 'ctf' ? ` [${TEAM_COLORS[p.team].name}]` : '';
+        this.waveBannerText = `В БОЙ ВОШЁЛ: ${p.name}${teamTag}`;
         this.waveBannerTimer = 2.0;
         this.emitHud(true);
       },
@@ -1665,11 +1779,53 @@ export class FpsEngine {
         if (!msg.muzzle || !msg.end) return;
         const start = this._v1.set(msg.muzzle.x, msg.muzzle.y, msg.muzzle.z);
         const end = this._v2.set(msg.end.x, msg.end.y, msg.end.z);
-        const color = msg.weaponId === 'sniper' ? 0x9ceeff : msg.weaponId === 'launcher' ? 0xff8c24 : 0xffaa44;
-        this.spawnTracer(start, end, color, msg.weaponId === 'sniper' ? 0.14 : 0.08);
-        this.spawnParticles(start.x, start.y, start.z, 2, 2.0, 0xffd078, 0.025, 0.14, 4);
-        const dist = Math.hypot(start.x - this.playerX, start.z - this.playerZ);
-        this.audio.playEnemyShot(dist, msg.weaponId === 'shotgun' || msg.weaponId === 'launcher');
+        if (msg.weaponId === 'launcher') {
+          if (this.projectiles.length >= 16) {
+            const oldest = this.projectiles.shift();
+            if (oldest) this.scene.remove(oldest.mesh);
+          }
+          const dir = this._v3.subVectors(end, start);
+          if (dir.lengthSq() > 0.0001) dir.normalize();
+          else dir.set(0, 0, -1);
+          const mesh = new THREE.Mesh(this.grenadeGeo, this.grenadeMat);
+          mesh.position.copy(start);
+          this.scene.add(mesh);
+          this.projectiles.push({
+            mesh,
+            x: start.x,
+            y: start.y,
+            z: start.z,
+            vx: dir.x * 40,
+            vy: dir.y * 40 + 2.4,
+            vz: dir.z * 40,
+            life: 3.5,
+            splashRadius: 7.2,
+            damage: 0,
+            isVisualOnly: true,
+          });
+          this.spawnParticles(start.x, start.y, start.z, 6, 3.2, 0xffaa44, 0.055, 0.24, 2);
+        } else {
+          const color = msg.weaponId === 'sniper' ? 0x9ceeff : 0xffaa44;
+          this.spawnTracer(start, end, color, msg.weaponId === 'sniper' ? 0.14 : 0.08);
+          this.spawnParticles(start.x, start.y, start.z, 2, 2.0, 0xffd078, 0.025, 0.14, 4);
+        }
+        this.audio.playRemoteWeaponShot(start.x, start.y, start.z, msg.weaponId);
+      },
+      onPlayerExplosion: (msg) => {
+        if (!this.multiplayerMode || msg.shooterId === this.localPlayerId || !msg.origin) return;
+        const ox = msg.origin.x;
+        const oy = msg.origin.y;
+        const oz = msg.origin.z;
+        this.spawnExplosionVfx(ox, oy, oz);
+        this.audio.playRemoteExplosion(ox, oy, oz);
+        const dist = Math.hypot(ox - this.playerX, oz - this.playerZ);
+        if (dist < 28) {
+          this.trauma = Math.min(1, this.trauma + (1 - dist / 28) * 0.72);
+        }
+      },
+      onVehicleState: (vs) => {
+        if (!this.multiplayerMode) return;
+        this.applyRemoteVehicleState(vs);
       },
       onPlayerDamaged: (ev) => {
         if (!this.multiplayerMode) return;
@@ -1717,15 +1873,51 @@ export class FpsEngine {
           rp.targetZ = p.z;
           rp.yaw = p.yaw;
           rp.targetYaw = p.yaw;
+          rp.team = p.team;
+          rp.vehicleId = null;
           rp.hp = p.maxHp;
           rp.maxHp = p.maxHp;
           rp.alive = true;
           rp.rig.root.visible = true;
           rp.rig.root.position.set(rp.x, rp.y, rp.z);
           rp.rig.root.rotation.y = rp.yaw;
-          rp.rig.updateBadge(rp.name, rp.hp, rp.maxHp, OPERATOR_CLASSES[rp.classId].accent);
+          const badgeAccent = this.multiplayerModeKind === 'ctf' ? TEAM_COLORS[rp.team].hex : OPERATOR_CLASSES[rp.classId].accent;
+          rp.rig.updateBadge(rp.name, rp.hp, rp.maxHp, badgeAccent);
         } else {
           this.upsertRemotePlayer(p, true);
+        }
+        this.emitHud(true);
+      },
+      onCtfState: (ctf) => {
+        if (!this.multiplayerMode) return;
+        this.applyCtfState(ctf);
+        this.emitHud(false);
+      },
+      onCtfEvent: (ev) => {
+        if (!this.multiplayerMode) return;
+        const flagTeamName = TEAM_COLORS[ev.flagTeam].name;
+        if (ev.kind === 'pickup') {
+          this.waveBannerText = `${ev.actorName} ЗАХВАТИЛ ФЛАГ ${flagTeamName}!`;
+          this.waveBannerTimer = 2.2;
+          this.audio.playPickup(false);
+        } else if (ev.kind === 'drop') {
+          this.waveBannerText = `ФЛАГ ${flagTeamName} СБРОШЕН`;
+          this.waveBannerTimer = 1.8;
+        } else if (ev.kind === 'return') {
+          this.waveBannerText = `ФЛАГ ${flagTeamName} ВОЗВРАЩЁН НА БАЗУ`;
+          this.waveBannerTimer = 2.0;
+          this.audio.playPickup(true);
+        } else if (ev.kind === 'capture') {
+          this.waveBannerText = `${ev.actorName} ДОСТАВИЛ ФЛАГ · ${ev.scores.alpha}:${ev.scores.bravo}`;
+          this.waveBannerTimer = 2.6;
+          this.audio.playKillConfirm();
+          this.pushKillFeed(`ЗАХВАТ ФЛАГА · ${ev.actorName}`, false, false, false);
+        } else if (ev.kind === 'victory') {
+          const winTeam = ev.winnerTeam ? TEAM_COLORS[ev.winnerTeam].name : '';
+          this.waveBannerText = `ПОБЕДА КОМАНДЫ ${winTeam}! (${ev.scores.alpha}:${ev.scores.bravo})`;
+          this.waveBannerTimer = 4.5;
+          this.audio.playOutcome(ev.winnerTeam === this.localPlayerTeam);
+          this.pushKillFeed(`ПОБЕДА ${winTeam}!`, false, false, true);
         }
         this.emitHud(true);
       },
@@ -1734,9 +1926,20 @@ export class FpsEngine {
 
   private upsertRemotePlayer(p: MultiplayerPlayerState, snapImmediate: boolean) {
     let rp = this.remotePlayers.get(p.id);
+    const cls = OPERATOR_CLASSES[p.classId] ?? OPERATOR_CLASSES.assault;
+    const badgeAccent = this.multiplayerModeKind === 'ctf' ? TEAM_COLORS[p.team].hex : cls.accent;
+    const carriedFlag: TeamId | null =
+      this.ctfState?.flags.alpha.status === 'carried' && this.ctfState.flags.alpha.carrierId === p.id
+        ? 'alpha'
+        : this.ctfState?.flags.bravo.status === 'carried' && this.ctfState.flags.bravo.carrierId === p.id
+        ? 'bravo'
+        : null;
+
     if (!rp) {
-      const cls = OPERATOR_CLASSES[p.classId] ?? OPERATOR_CLASSES.assault;
       const rig = buildRemotePlayerRig(this.tex, cls, !this.isSoftwareGl, p.name, p.hp, p.maxHp);
+      setOperatorTeamColor(rig, this.multiplayerModeKind === 'ctf' ? p.team : null, cls.accent);
+      setOperatorCarriedFlag(rig, carriedFlag);
+      rig.updateBadge(p.name, p.hp, p.maxHp, badgeAccent);
       rig.root.position.set(p.x, p.y, p.z);
       rig.root.rotation.y = p.yaw;
       rig.root.visible = p.alive;
@@ -1744,6 +1947,7 @@ export class FpsEngine {
       rp = {
         id: p.id,
         name: p.name,
+        team: p.team,
         classId: p.classId,
         weaponId: p.weaponId,
         rig,
@@ -1761,13 +1965,16 @@ export class FpsEngine {
         sliding: p.sliding,
         sprinting: p.sprinting,
         superSprinting: p.superSprinting,
+        vehicleId: p.vehicleId ?? null,
         hp: p.hp,
         maxHp: p.maxHp,
         alive: p.alive,
         kills: p.kills,
         deaths: p.deaths,
         score: p.score,
+        carryingFlag: carriedFlag,
         stridePhase: 0,
+        footstepDistAccum: 0,
         hitFlashTimer: 0,
         lastBadgeHp: p.hp,
         lastBadgeName: p.name,
@@ -1776,7 +1983,9 @@ export class FpsEngine {
       return;
     }
 
+    const teamChanged = rp.team !== p.team;
     rp.name = p.name;
+    rp.team = p.team;
     rp.weaponId = p.weaponId;
     rp.targetX = p.x;
     rp.targetY = p.y;
@@ -1794,17 +2003,23 @@ export class FpsEngine {
     rp.sliding = p.sliding;
     rp.sprinting = p.sprinting;
     rp.superSprinting = p.superSprinting;
+    rp.vehicleId = p.vehicleId ?? null;
     rp.hp = p.hp;
     rp.maxHp = p.maxHp;
     rp.alive = p.alive;
     rp.kills = p.kills;
     rp.deaths = p.deaths;
     rp.score = p.score;
-    rp.rig.root.visible = p.alive;
-    if (rp.lastBadgeHp !== p.hp || rp.lastBadgeName !== p.name) {
+    rp.carryingFlag = carriedFlag;
+    setOperatorCarriedFlag(rp.rig, carriedFlag);
+    if (teamChanged) {
+      setOperatorTeamColor(rp.rig, this.multiplayerModeKind === 'ctf' ? p.team : null, cls.accent);
+    }
+    rp.rig.root.visible = p.alive && !rp.vehicleId;
+    if (rp.lastBadgeHp !== p.hp || rp.lastBadgeName !== p.name || teamChanged) {
       rp.lastBadgeHp = p.hp;
       rp.lastBadgeName = p.name;
-      rp.rig.updateBadge(rp.name, rp.hp, rp.maxHp, OPERATOR_CLASSES[rp.classId].accent);
+      rp.rig.updateBadge(rp.name, rp.hp, rp.maxHp, badgeAccent);
     }
   }
 
@@ -1857,7 +2072,8 @@ export class FpsEngine {
           mat.emissive.copy(this._whiteColor);
           mat.emissiveIntensity = 0.85;
         }
-        victim.rig.updateBadge(victim.name, victim.hp, victim.maxHp, OPERATOR_CLASSES[victim.classId].accent);
+        const badgeAccent = this.multiplayerModeKind === 'ctf' ? TEAM_COLORS[victim.team].hex : OPERATOR_CLASSES[victim.classId].accent;
+        victim.rig.updateBadge(victim.name, victim.hp, victim.maxHp, badgeAccent);
         if (killed) {
           victim.alive = false;
           victim.rig.root.visible = false;
@@ -1882,8 +2098,7 @@ export class FpsEngine {
           rp.rig.armorMat.emissiveIntensity = 0;
           rp.rig.suitMat.emissive.setHex(0x000000);
           rp.rig.suitMat.emissiveIntensity = 0;
-          rp.rig.accentMat.emissive.set(cls.accent);
-          rp.rig.accentMat.emissiveIntensity = 0.5;
+          setOperatorTeamColor(rp.rig, this.multiplayerModeKind === 'ctf' ? rp.team : null, cls.accent);
         }
       }
 
@@ -1892,7 +2107,6 @@ export class FpsEngine {
         continue;
       }
 
-      rp.rig.root.visible = true;
       const prevX = rp.x;
       const prevZ = rp.z;
       rp.x = damp(rp.x, rp.targetX, 16, dt);
@@ -1901,10 +2115,25 @@ export class FpsEngine {
       const yawDiff = Math.atan2(Math.sin(rp.targetYaw - rp.yaw), Math.cos(rp.targetYaw - rp.yaw));
       rp.yaw += yawDiff * (1 - Math.exp(-16 * dt));
 
+      if (rp.vehicleId) {
+        rp.rig.root.visible = false;
+        rp.footstepDistAccum = 0;
+        continue;
+      }
+
+      rp.rig.root.visible = true;
       const step = Math.hypot(rp.x - prevX, rp.z - prevZ);
       const moving = step > 0.004;
       if (moving && !rp.sliding) {
         rp.stridePhase += step * 2.55;
+        rp.footstepDistAccum += step;
+        const stepThresh = rp.superSprinting ? 1.35 : rp.sprinting ? 1.55 : 1.82;
+        if (rp.footstepDistAccum >= stepThresh) {
+          rp.footstepDistAccum = 0;
+          this.audio.playRemoteFootstep(rp.x, rp.y + 0.1, rp.z, rp.sprinting, rp.superSprinting);
+        }
+      } else {
+        rp.footstepDistAccum = 0;
       }
 
       rp.rig.root.position.set(rp.x, rp.y, rp.z);
@@ -2127,6 +2356,13 @@ export class FpsEngine {
       vh.yaw = vh.def.yaw;
       vh.speed = 0;
       vh.steerAngle = 0;
+      vh.targetX = vh.def.x;
+      vh.targetZ = vh.def.z;
+      vh.targetYaw = vh.def.yaw;
+      vh.targetSpeed = 0;
+      vh.targetSteerAngle = 0;
+      vh.driverId = null;
+      vh.remoteAudioTimer = 0;
       vh.wheelSpin = 0;
       vh.suspPitch = 0;
       vh.suspRoll = 0;
@@ -2149,9 +2385,8 @@ export class FpsEngine {
     this.classStats = computeClassStats(this.loadout);
     const cls = OPERATOR_CLASSES[this.loadout.classId];
     if (this.operatorRig) {
-      this.operatorRig.suitMat.color.setHex(cls.suitColor);
-      this.operatorRig.armorMat.color.setHex(cls.armorColor);
       this.operatorRig.accentMat.color.set(cls.accent);
+      this.operatorRig.accentMat.emissive.set(cls.accent);
     }
     this.emitHud(true);
   }
@@ -2173,8 +2408,11 @@ export class FpsEngine {
     // Driving is strictly First-Person cockpit view!
     if (this.activeVehicle) return;
     this.cameraMode = this.cameraMode === 'first' ? 'third' : 'first';
+    if (this.cameraMode === 'first') this.inspectFront = false;
     this.ads = false;
     this.applyPerspectiveVisibility();
+    this.updatePlayer(0.001);
+    if (!this.contextLost) this.renderer.render(this.scene, this.camera);
     this.audio.playClick(0.08, this.cameraMode === 'third' ? 760 : 1020);
     this.emitHud(true);
   }
@@ -2185,6 +2423,85 @@ export class FpsEngine {
     this.weaponAnchor.visible = !inCar && !isThird;
     this.legsRig.root.visible = !inCar && !isThird;
     this.operatorRig.root.visible = !inCar && isThird;
+  }
+
+  private applyRemoteVehicleState(vs: MultiplayerVehicleState, snap = false) {
+    const vh = this.vehicles.find((item) => item.def.id === vs.id);
+    if (!vh) return;
+    vh.driverId = vs.driverId;
+    vh.targetX = vs.x;
+    vh.targetZ = vs.z;
+    vh.targetYaw = vs.yaw;
+    vh.targetSpeed = vs.speed;
+    vh.targetSteerAngle = vs.steerAngle;
+
+    if (this.activeVehicle === vh && vs.driverId !== this.localPlayerId) {
+      const sideX = Math.cos(vh.yaw) * -2.0;
+      const sideZ = -Math.sin(vh.yaw) * -2.0;
+      this.syncVehicleObstacles();
+      let res = resolveCircleCollisions(vh.x + sideX, vh.z + sideZ, PLAYER_RADIUS, 0, MAP_COLLIDERS);
+      res = resolveVehicleCollisions(res.x, res.z, PLAYER_RADIUS, 0, this._vehicleObstacles);
+      this.playerX = res.x;
+      this.playerZ = res.z;
+      this.playerY = groundHeightAt(res.x, res.z);
+      this.activeVehicle = null;
+      this.cameraMode = this.savedCameraModeBeforeCar;
+      this.applyPerspectiveVisibility();
+      this.audio.updateCarEngine(0, false);
+      this.emitHud(true);
+    }
+
+    if (snap || (this.activeVehicle !== vh && Math.hypot(vh.x - vs.x, vh.z - vs.z) > 14)) {
+      vh.x = vs.x;
+      vh.z = vs.z;
+      vh.yaw = vs.yaw;
+      vh.speed = vs.speed;
+      vh.steerAngle = vs.steerAngle;
+      vh.rig.group.position.set(vh.x, groundHeightAt(vh.x, vh.z), vh.z);
+      vh.rig.group.rotation.y = vh.yaw;
+    }
+  }
+
+  private updateRemoteVehicles(dt: number) {
+    for (const vh of this.vehicles) {
+      if (this.activeVehicle === vh) continue;
+      const distDelta = Math.hypot(vh.targetX - vh.x, vh.targetZ - vh.z);
+      const yawDelta = Math.abs(Math.atan2(Math.sin(vh.targetYaw - vh.yaw), Math.cos(vh.targetYaw - vh.yaw)));
+      if (distDelta < 0.002 && yawDelta < 0.002 && Math.abs(vh.targetSpeed) < 0.05 && Math.abs(vh.speed) < 0.05) {
+        continue;
+      }
+
+      const prevSpeed = vh.speed;
+      vh.x = damp(vh.x, vh.targetX, 14, dt);
+      vh.z = damp(vh.z, vh.targetZ, 14, dt);
+      const yDiff = Math.atan2(Math.sin(vh.targetYaw - vh.yaw), Math.cos(vh.targetYaw - vh.yaw));
+      vh.yaw += yDiff * (1 - Math.exp(-14 * dt));
+      vh.speed = damp(vh.speed, vh.targetSpeed, 12, dt);
+      vh.steerAngle = damp(vh.steerAngle, vh.targetSteerAngle, 14, dt);
+
+      const accelG = (vh.speed - prevSpeed) / Math.max(dt, 0.008);
+      vh.suspPitch = damp(vh.suspPitch, THREE.MathUtils.clamp(-accelG * 0.0042, -0.055, 0.055), 8, dt);
+      vh.suspRoll = damp(vh.suspRoll, THREE.MathUtils.clamp(-vh.steerAngle * Math.abs(vh.speed) * 0.0065, -0.065, 0.065), 8, dt);
+      vh.wheelSpin += (vh.speed * dt) / 0.38;
+
+      vh.rig.group.position.set(vh.x, groundHeightAt(vh.x, vh.z), vh.z);
+      vh.rig.group.rotation.y = vh.yaw;
+      vh.rig.bodyPivot.rotation.set(vh.suspPitch, 0, vh.suspRoll);
+      vh.rig.steeringWheel.rotation.z = vh.steerAngle * 2.15;
+      for (let i = 0; i < vh.rig.wheels.length; i++) {
+        const w = vh.rig.wheels[i];
+        w.rotation.x = -vh.wheelSpin;
+        if (i % 2 === 0) w.rotation.y = vh.steerAngle * 0.85;
+      }
+
+      if (vh.driverId && vh.driverId !== this.localPlayerId && Math.abs(vh.speed) > 1.8) {
+        vh.remoteAudioTimer -= dt;
+        if (vh.remoteAudioTimer <= 0) {
+          vh.remoteAudioTimer = 0.22;
+          this.audio.playRemoteCarPulse(vh.x, 1.0, vh.z, vh.speed);
+        }
+      }
+    }
   }
 
   private handleInteractKey() {
@@ -2202,11 +2519,30 @@ export class FpsEngine {
       this.playerY = groundHeightAt(res.x, res.z);
       this.playerYaw = v.yaw;
       this.playerPitch = 0;
+      v.driverId = null;
       this.activeVehicle = null;
       this.cameraMode = this.savedCameraModeBeforeCar;
       this.applyPerspectiveVisibility();
       this.audio.updateCarEngine(0, false);
       this.audio.playCarDoor();
+      if (this.multiplayerMode) {
+        this.mpClient.sendVehicleExit();
+        this.mpClient.sendState(
+          {
+            x: this.playerX,
+            y: this.playerY,
+            z: this.playerZ,
+            yaw: this.playerYaw,
+            pitch: this.playerPitch,
+            crouching: this.crouching,
+            sliding: this.isSliding,
+            sprinting: this.sprinting,
+            superSprinting: this.superSprinting,
+            weaponId: this.weaponId,
+          },
+          true
+        );
+      }
       this.emitHud(true);
       return;
     }
@@ -2217,9 +2553,27 @@ export class FpsEngine {
     }
 
     if (this.nearbyVehicle) {
+      if (this.multiplayerMode && this.nearbyVehicle.driverId && this.nearbyVehicle.driverId !== this.localPlayerId) {
+        return;
+      }
       this.savedCameraModeBeforeCar = this.cameraMode;
       this.cameraMode = 'first'; // Strictly First-Person Cockpit!
       this.activeVehicle = this.nearbyVehicle;
+      if (this.multiplayerMode) {
+        this.activeVehicle.driverId = this.localPlayerId;
+        this.mpClient.sendVehicleEnter(this.activeVehicle.def.id);
+        this.mpClient.sendVehicleState(
+          {
+            id: this.activeVehicle.def.id,
+            x: this.activeVehicle.x,
+            z: this.activeVehicle.z,
+            yaw: this.activeVehicle.yaw,
+            speed: this.activeVehicle.speed,
+            steerAngle: this.activeVehicle.steerAngle,
+          },
+          true
+        );
+      }
       this.ads = false;
       this.isSliding = false;
       this.reloadTimer = 0;
@@ -2233,13 +2587,21 @@ export class FpsEngine {
     this.multiplayerMode = true;
     this.multiplayerRoomId = payload.roomId;
     this.multiplayerRoomName = payload.roomName;
+    this.multiplayerModeKind = payload.mode;
     this.localPlayerId = payload.playerId;
     this.localPlayerName = payload.player.name;
+    this.localPlayerTeam = payload.player.team;
     this.localPlayerAlive = payload.player.alive;
     this.localPlayerRespawnAt = payload.player.respawnAt || 0;
     this.localMpKills = payload.player.kills;
     this.localMpDeaths = payload.player.deaths;
     this.localMpScore = payload.player.score;
+
+    setOperatorTeamColor(
+      this.operatorRig,
+      this.multiplayerModeKind === 'ctf' ? this.localPlayerTeam : null,
+      OPERATOR_CLASSES[this.loadout.classId].accent
+    );
 
     this.playerX = payload.player.x;
     this.playerY = payload.player.y;
@@ -2266,11 +2628,20 @@ export class FpsEngine {
         this.upsertRemotePlayer(p, true);
       }
     }
+    this.applyCtfState(payload.ctf);
+    if (Array.isArray(payload.vehicles)) {
+      for (const vs of payload.vehicles) {
+        this.applyRemoteVehicleState(vs, true);
+      }
+      this.syncVehicleObstacles();
+    }
   }
 
   async joinMultiplayerRoom(opts: {
     roomId: string;
     roomName?: string;
+    mode?: MultiplayerRoomMode;
+    preferredTeam?: TeamId;
     playerName: string;
   }): Promise<{ ok: boolean; error?: string; roomId?: string; roomName?: string }> {
     this.audio.unlock();
@@ -2281,6 +2652,8 @@ export class FpsEngine {
       payload = await this.mpClient.connectAndJoin({
         roomId: opts.roomId,
         roomName: opts.roomName,
+        mode: opts.mode,
+        preferredTeam: opts.preferredTeam,
         playerName: opts.playerName,
         classId: this.loadout.classId,
         weaponId: this.loadout.primary,
@@ -2347,8 +2720,11 @@ export class FpsEngine {
     this.resetWorldState(false);
     this.applyMultiplayerWelcome(payload, true);
 
-    this.waveBannerText = 'СЕТЕВОЙ БОЙ';
-    this.waveBannerTimer = 2.0;
+    this.waveBannerText =
+      payload.mode === 'ctf'
+        ? `ЗАХВАТ ФЛАГА · КОМАНДА ${TEAM_COLORS[payload.player.team].name}`
+        : 'СЕТЕВОЙ БОЙ · КАЖДЫЙ ЗА СЕБЯ';
+    this.waveBannerTimer = 2.4;
     this.phase = 'playing';
     this.audio.setMusicMode('combat');
     this.updatePlayer(0.001);
@@ -2366,13 +2742,19 @@ export class FpsEngine {
     this.multiplayerMode = false;
     this.multiplayerRoomId = '';
     this.multiplayerRoomName = '';
+    this.multiplayerModeKind = 'ctf';
     this.localPlayerId = '';
+    this.localPlayerTeam = null;
     this.localPlayerAlive = true;
     this.localPlayerRespawnAt = 0;
     this.localMpKills = 0;
     this.localMpDeaths = 0;
     this.localMpScore = 0;
+    this.ctfState = null;
     this.clearRemotePlayers();
+    this.syncCtfWorldVisibility();
+    setOperatorTeamColor(this.operatorRig, null, OPERATOR_CLASSES[this.loadout.classId].accent);
+    setOperatorCarriedFlag(this.operatorRig, null);
 
     this.classStats = computeClassStats(this.loadout);
     this.keys.clear();
@@ -2485,10 +2867,16 @@ export class FpsEngine {
     this.multiplayerMode = false;
     this.multiplayerRoomId = '';
     this.multiplayerRoomName = '';
+    this.multiplayerModeKind = 'ctf';
     this.localPlayerId = '';
+    this.localPlayerTeam = null;
     this.localPlayerAlive = true;
     this.localPlayerRespawnAt = 0;
+    this.ctfState = null;
     this.clearRemotePlayers();
+    this.syncCtfWorldVisibility();
+    setOperatorTeamColor(this.operatorRig, null, OPERATOR_CLASSES[this.loadout.classId].accent);
+    setOperatorCarriedFlag(this.operatorRig, null);
 
     this.phase = 'title';
     this.activeVehicle = null;
@@ -2678,6 +3066,7 @@ export class FpsEngine {
     if (this.multiplayerMode) {
       for (const rp of this.remotePlayers.values()) {
         if (!rp.alive) continue;
+        if (this.multiplayerModeKind === 'ctf' && this.localPlayerTeam && rp.team === this.localPlayerTeam) continue;
         for (let j = 0; j < rp.rig.hitMeshes.length; j++) {
           const hm = rp.rig.hitMeshes[j];
           this._raycastTargets.push(hm.mesh);
@@ -2804,11 +3193,7 @@ export class FpsEngine {
     this.emitHud(true);
   }
 
-  private detonateExplosion(x: number, y: number, z: number, radius: number, maxDamage: number, selfMax = 28) {
-    this.audio.playExplosion();
-    this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
-    this.trauma = Math.min(1, this.trauma + 0.85);
-
+  private spawnExplosionVfx(x: number, y: number, z: number) {
     this.shockwaveRing.position.set(x, Math.max(0.08, y * 0.2 + 0.08), z);
     this.shockwaveRing.scale.setScalar(0.5);
     (this.shockwaveRing.material as THREE.MeshBasicMaterial).opacity = 0.9;
@@ -2817,6 +3202,13 @@ export class FpsEngine {
 
     this.spawnParticles(x, y + 0.4, z, 36, 11.5, 0xff8c24, 0.28, 0.72, 6);
     this.spawnParticles(x, y + 0.7, z, 20, 7.2, 0x3b3530, 0.34, 0.95, 2.2);
+  }
+
+  private detonateExplosion(x: number, y: number, z: number, radius: number, maxDamage: number, selfMax = 28) {
+    this.audio.playExplosion();
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+    this.trauma = Math.min(1, this.trauma + 0.85);
+    this.spawnExplosionVfx(x, y, z);
 
     if (this.multiplayerMode) {
       this.mpClient.sendExplosion({ x, y, z });
@@ -2987,8 +3379,30 @@ export class FpsEngine {
       if (i % 2 === 0) w.rotation.y = v.steerAngle * 0.85;
     }
 
-    // Ram enemies at speed!
-    if (Math.abs(v.speed) > 5.5) {
+    // Ram enemies or remote players at speed!
+    if (this.multiplayerMode) {
+      if (Math.abs(v.speed) > 3.8) {
+        for (const rp of this.remotePlayers.values()) {
+          if (!rp.alive || rp.vehicleId) continue;
+          if (this.multiplayerModeKind === 'ctf' && this.localPlayerTeam && rp.team === this.localPlayerTeam) continue;
+          if (Math.hypot(rp.x - v.x, rp.z - v.z) < 2.35) {
+            this.mpClient.sendVehicleRam(rp.id);
+            this.spawnParticles(rp.x, rp.y + 1.0, rp.z, 10, 6.2, 0xff8a36, 0.09, 0.36, 10);
+            this.audio.playCarCrash();
+            this.trauma = Math.min(1, this.trauma + 0.38);
+            v.speed *= 0.84;
+          }
+        }
+      }
+      this.mpClient.sendVehicleState({
+        id: v.def.id,
+        x: v.x,
+        z: v.z,
+        yaw: v.yaw,
+        speed: v.speed,
+        steerAngle: v.steerAngle,
+      });
+    } else if (Math.abs(v.speed) > 5.5) {
       for (const e of this.enemies) {
         if (e.state === 'dead') continue;
         if (Math.hypot(e.x - v.x, e.z - v.z) < 2.2) {
@@ -3303,15 +3717,19 @@ export class FpsEngine {
     const shakeR = Math.sin(this.totalTime * 53) * 0.03 * shake;
 
     if (this.cameraMode === 'third') {
-      // Smooth Over-the-Shoulder Third-Person camera with wall pullback!
+      // Smooth Over-the-Shoulder Third-Person camera (or KeyB Front Inspect portrait camera!) with wall pullback
       const sinY = Math.sin(this.playerYaw);
       const cosY = Math.cos(this.playerYaw);
       const pivotX = this.playerX;
-      const pivotY = this.playerY + (this.crouching ? 1.15 : 1.56);
+      const pivotY = this.playerY + (this.inspectFront ? 1.51 : this.crouching ? 1.15 : 1.56);
       const pivotZ = this.playerZ;
-      const idealX = pivotX + sinY * 3.1 + cosY * 0.56;
-      const idealY = pivotY + 0.42 - Math.sin(this.playerPitch) * 1.4;
-      const idealZ = pivotZ + cosY * 3.1 - sinY * 0.56;
+      const idealX = this.inspectFront
+        ? pivotX - sinY * 1.24 + cosY * 0.05
+        : pivotX + sinY * 3.1 + cosY * 0.56;
+      const idealY = this.inspectFront ? pivotY + 0.04 : pivotY + 0.42 - Math.sin(this.playerPitch) * 1.4;
+      const idealZ = this.inspectFront
+        ? pivotZ - cosY * 1.24 - sinY * 0.05
+        : pivotZ + cosY * 3.1 - sinY * 0.56;
 
       this._v1.set(pivotX, pivotY, pivotZ);
       this._v2.set(idealX - pivotX, idealY - pivotY, idealZ - pivotZ);
@@ -3322,11 +3740,15 @@ export class FpsEngine {
       const hits = this._raycaster.intersectObjects(this.worldHitMeshes, false);
       const safeDist = hits.length > 0 ? Math.max(0.6, hits[0].distance - 0.35) : dist;
       this.camera.position.copy(this._v1).addScaledVector(this._v2, safeDist);
-      this.camera.lookAt(
-        pivotX - sinY * 6.0,
-        pivotY + Math.sin(this.playerPitch) * 6.0,
-        pivotZ - cosY * 6.0
-      );
+      if (this.inspectFront) {
+        this.camera.lookAt(pivotX, pivotY - 0.05, pivotZ);
+      } else {
+        this.camera.lookAt(
+          pivotX - sinY * 6.0,
+          pivotY + Math.sin(this.playerPitch) * 6.0,
+          pivotZ - cosY * 6.0
+        );
+      }
 
       // Animate Third-Person Operator Character Rig
       this.operatorRig.root.position.set(this.playerX, this.playerY, this.playerZ);
@@ -3604,7 +4026,11 @@ export class FpsEngine {
       }
 
       if (hit) {
-        this.detonateExplosion(pr.x, Math.max(0.2, pr.y), pr.z, pr.splashRadius, pr.damage, 24);
+        if (pr.isVisualOnly) {
+          this.spawnParticles(pr.x, Math.max(0.2, pr.y), pr.z, 10, 5.2, 0xff8c24, 0.14, 0.42, 4);
+        } else {
+          this.detonateExplosion(pr.x, Math.max(0.2, pr.y), pr.z, pr.splashRadius, pr.damage, 24);
+        }
         this.scene.remove(pr.mesh);
         this.projectiles.splice(i, 1);
       }
@@ -3739,7 +4165,7 @@ export class FpsEngine {
             e.archetype === 'heavy' ? 0xffb338 :
             e.archetype === 'marksman' ? 0x5be3ff : 0xff5a3b;
           this.spawnTracer(mWorld, aimPt, color, e.isBoss ? 0.16 : 0.12);
-          this.audio.playEnemyShot(dist, e.isBoss || e.archetype === 'heavy');
+          this.audio.playEnemyShot(dist, e.isBoss || e.archetype === 'heavy', mWorld.x, mWorld.y, mWorld.z);
           if (canSee && Math.random() < accuracy * (this.isSliding ? 0.45 : this.crouching ? 0.75 : 1)) {
             this.applyPlayerDamage(e.damage);
           }
@@ -3932,7 +4358,7 @@ export class FpsEngine {
         );
         const trColor = a.variant === 0 ? 0x38e59b : 0x42cfff;
         this.spawnTracer(mWorld, hitPt, trColor, 0.11);
-        this.audio.playEnemyShot(Math.hypot(a.x - this.playerX, a.z - this.playerZ), false);
+        this.audio.playEnemyShot(Math.hypot(a.x - this.playerX, a.z - this.playerZ), false, mWorld.x, mWorld.y, mWorld.z);
         const dmg = a.variant === 0 ? 16 : 12;
         this.damageEnemy(nearest, dmg, false, false, this._v1.set(0, 0, 0));
         this.spawnParticles(hitPt.x, hitPt.y, hitPt.z, 3, 3.8, trColor, 0.055, 0.22, 8);
@@ -3944,6 +4370,16 @@ export class FpsEngine {
     if (this.towerRig) {
       this.towerRig.dishPivot.rotation.y += dt * 0.55;
       this.towerRig.beaconMat.color.setHex(Math.sin(this.totalTime * 3.8) > 0.25 ? 0xff3b24 : 0x55120a);
+    }
+
+    if (this.flagRigs && this.multiplayerMode && this.multiplayerModeKind === 'ctf') {
+      for (const t of ['alpha', 'bravo'] as const) {
+        const rig = this.flagRigs[t];
+        rig.ringMat.opacity = 0.62 + Math.sin(this.totalTime * 3.6 + (t === 'alpha' ? 0 : 1.5)) * 0.22;
+        if (rig.flagGroup.visible) {
+          rig.bannerMesh.rotation.y = Math.sin(this.totalTime * 4.4 + (t === 'alpha' ? 0 : 1.8)) * 0.16;
+        }
+      }
     }
 
     // Drifting sky clouds
@@ -4050,6 +4486,7 @@ export class FpsEngine {
         this.updateTitleCamera();
         this.updateEffects(dt);
       } else if (this.phase === 'playing') {
+        this.audio.setListenerPose(this.playerX, this.playerY + this.eyeHeight, this.playerZ, this.playerYaw);
         if (this.multiplayerMode) {
           this.elapsedSeconds += dt;
           this.hpGhost = damp(this.hpGhost, this.hp, 3.2, dt);
@@ -4073,6 +4510,7 @@ export class FpsEngine {
             this.legsRig.root.visible = false;
             this.operatorRig.root.visible = false;
           }
+          this.updateRemoteVehicles(dt);
           this.updateProjectiles(dt);
           this.updateRemotePlayers(dt);
           this.updateEffects(dt);
@@ -4176,27 +4614,39 @@ export class FpsEngine {
     const perkDef = PERK_DEFS[this.loadout.perkId];
     const reloadDuration = spec.reloadTime * this.classStats.reloadMult;
 
+    const carryingEnemyFlag = Boolean(
+      this.multiplayerMode &&
+        this.multiplayerModeKind === 'ctf' &&
+        this.ctfState &&
+        ((this.ctfState.flags.alpha.status === 'carried' && this.ctfState.flags.alpha.carrierId === this.localPlayerId) ||
+          (this.ctfState.flags.bravo.status === 'carried' && this.ctfState.flags.bravo.carrierId === this.localPlayerId))
+    );
+
     const mpRows: MultiplayerScoreRow[] = this.multiplayerMode
       ? [
           {
             id: this.localPlayerId,
             name: this.localPlayerName,
+            team: this.localPlayerTeam ?? 'alpha',
             classId: this.loadout.classId,
             kills: this.localMpKills,
             deaths: this.localMpDeaths,
             score: this.localMpScore,
             alive: this.localPlayerAlive,
             isLocal: true,
+            carryingFlag: carryingEnemyFlag,
           },
           ...Array.from(this.remotePlayers.values()).map((rp) => ({
             id: rp.id,
             name: rp.name,
+            team: rp.team,
             classId: rp.classId,
             kills: rp.kills,
             deaths: rp.deaths,
             score: rp.score,
             alive: rp.alive,
             isLocal: false,
+            carryingFlag: rp.carryingFlag !== null,
           })),
         ].sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths)
       : [];
@@ -4211,6 +4661,10 @@ export class FpsEngine {
       multiplayer: this.multiplayerMode,
       multiplayerRoomId: this.multiplayerRoomId,
       multiplayerRoomName: this.multiplayerRoomName,
+      multiplayerModeKind: this.multiplayerModeKind,
+      playerTeam: this.multiplayerMode ? this.localPlayerTeam : null,
+      carryingEnemyFlag,
+      ctfState: this.multiplayerMode && this.multiplayerModeKind === 'ctf' ? this.ctfState : null,
       multiplayerPlayers: mpRows,
       respawnRemaining,
       hp: Math.round(this.hp),
@@ -4229,7 +4683,9 @@ export class FpsEngine {
       wave: this.wave,
       totalWaves: TOTAL_WAVES,
       enemiesRemaining: this.multiplayerMode
-        ? Array.from(this.remotePlayers.values()).filter((rp) => rp.alive).length
+        ? Array.from(this.remotePlayers.values()).filter(
+            (rp) => rp.alive && (this.multiplayerModeKind !== 'ctf' || !this.localPlayerTeam || rp.team !== this.localPlayerTeam)
+          ).length
         : alive.length,
       waveTotal: this.waveTotal,
       score: this.score,
@@ -4253,7 +4709,9 @@ export class FpsEngine {
       vehicleSpeedKmh: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0,
       nearbyVehiclePrompt:
         !this.activeVehicle && this.nearbyVehicle && !this.nearbyWeaponPickup
-          ? `[E] Сесть — ${this.nearbyVehicle.def.name}`
+          ? this.multiplayerMode && this.nearbyVehicle.driverId && this.nearbyVehicle.driverId !== this.localPlayerId
+            ? `Машина занята (${this.remotePlayers.get(this.nearbyVehicle.driverId)?.name ?? 'Игрок'})`
+            : `[E] Сесть — ${this.nearbyVehicle.def.name}`
           : '',
       classId: this.loadout.classId,
       className: clsDef.name,
@@ -4281,6 +4739,8 @@ export class FpsEngine {
             z: rp.z,
             name: rp.name,
             alive: rp.alive,
+            team: rp.team,
+            carryingFlag: rp.carryingFlag !== null,
           }))
         : [],
       vehicleBlips: this.vehicles.map((v) => ({ x: v.x, z: v.z, yaw: v.yaw, kind: v.def.kind })),
@@ -4343,6 +4803,12 @@ export class FpsEngine {
     else if (e.code === 'KeyR') this.tryReload();
     else if (e.code === 'KeyE') this.handleInteractKey();
     else if (e.code === 'KeyV') this.toggleCameraMode();
+    else if (e.code === 'KeyB' && this.cameraMode === 'third' && !this.activeVehicle) {
+      this.inspectFront = !this.inspectFront;
+      this.updatePlayer(0.001);
+      if (!this.contextLost) this.renderer.render(this.scene, this.camera);
+      this.audio.playClick(0.06, this.inspectFront ? 880 : 620);
+    }
     else if (e.code === 'Digit1') this.switchWeapon('rifle');
     else if (e.code === 'Digit2') this.switchWeapon('shotgun');
     else if (e.code === 'Digit3') this.switchWeapon('sniper');

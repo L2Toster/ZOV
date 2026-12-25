@@ -1,7 +1,7 @@
-import { Check, Link2, Plus, RefreshCw, Users, X } from 'lucide-react';
+import { Check, Flag, Link2, Plus, RefreshCw, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { fetchMultiplayerRooms } from '../game/multiplayerClient';
-import type { MultiplayerRoomSummary } from '../game/types';
+import type { MultiplayerRoomMode, MultiplayerRoomSummary, TeamId } from '../game/types';
 
 interface MultiplayerModalProps {
   initialPlayerName: string;
@@ -10,6 +10,8 @@ interface MultiplayerModalProps {
   onJoinRoom: (opts: {
     roomId: string;
     roomName?: string;
+    mode?: MultiplayerRoomMode;
+    preferredTeam?: TeamId;
     playerName: string;
   }) => Promise<{ ok: boolean; error?: string }>;
 }
@@ -21,6 +23,8 @@ export function MultiplayerModal({
   onJoinRoom,
 }: MultiplayerModalProps) {
   const [playerName, setPlayerName] = useState(initialPlayerName || 'Оперативник');
+  const [preferredTeam, setPreferredTeam] = useState<TeamId | 'auto'>('auto');
+  const [newRoomMode, setNewRoomMode] = useState<MultiplayerRoomMode>('ctf');
   const [rooms, setRooms] = useState<MultiplayerRoomSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [customRoomName, setCustomRoomName] = useState('');
@@ -39,7 +43,7 @@ export function MultiplayerModal({
     void loadRooms();
   }, [loadRooms]);
 
-  const handleJoin = async (roomId: string, roomName?: string) => {
+  const handleJoin = async (roomId: string, roomName?: string, mode?: MultiplayerRoomMode) => {
     const cleanName = playerName.trim();
     if (!cleanName) {
       setError('Введите позывной перед входом в матч.');
@@ -47,7 +51,13 @@ export function MultiplayerModal({
     }
     setError('');
     setJoiningId(roomId);
-    const res = await onJoinRoom({ roomId, roomName, playerName: cleanName });
+    const res = await onJoinRoom({
+      roomId,
+      roomName,
+      mode,
+      preferredTeam: preferredTeam === 'auto' ? undefined : preferredTeam,
+      playerName: cleanName,
+    });
     setJoiningId(null);
     if (!res.ok) {
       setError(res.error || 'Не удалось подключиться к комнате.');
@@ -63,7 +73,7 @@ export function MultiplayerModal({
       return;
     }
     const roomId = `room-${Date.now().toString(36).slice(-5)}`;
-    await handleJoin(roomId, cleanRoom);
+    await handleJoin(roomId, cleanRoom, newRoomMode);
   };
 
   const handleCopyInvite = async (roomId: string) => {
@@ -116,8 +126,8 @@ export function MultiplayerModal({
           </button>
         </div>
 
-        {/* Callsign field */}
-        <div className="mt-4">
+        {/* Callsign & Preferred Team */}
+        <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto]">
           <label className="flex flex-col gap-1">
             <span className="hud-label text-[10px] font-bold tracking-[0.16em] text-[#d6c9aa]/80">
               ПОЗЫВНОЙ ОПЕРАТИВНИКА
@@ -132,6 +142,34 @@ export function MultiplayerModal({
               style={{ borderRadius: '2px' }}
             />
           </label>
+          <div className="flex flex-col gap-1">
+            <span className="hud-label text-[10px] font-bold tracking-[0.16em] text-[#d6c9aa]/80">
+              КОМАНДА (CTF)
+            </span>
+            <div className="flex h-[38px] items-center gap-1">
+              {(
+                [
+                  { id: 'auto', label: 'АВТО', activeClass: 'border-[#44d7f5] bg-[#16313a] text-[#44d7f5]' },
+                  { id: 'alpha', label: 'АЛЬФА', activeClass: 'border-[#3b82f6] bg-[#172842] text-[#60a5fa]' },
+                  { id: 'bravo', label: 'БРАВО', activeClass: 'border-[#ef4444] bg-[#3a1618] text-[#f87171]' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPreferredTeam(opt.id)}
+                  className={`h-full cursor-pointer border px-2.5 text-[10px] font-extrabold tracking-[0.1em] ${
+                    preferredTeam === opt.id
+                      ? opt.activeClass
+                      : 'border-[#d6c9aa]/25 bg-[#111518] text-[#d6c9aa]/70 hover:border-[#d6c9aa]/55'
+                  }`}
+                  style={{ borderRadius: '2px' }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {error && (
@@ -218,8 +256,15 @@ export function MultiplayerModal({
                         <span className="truncate text-sm font-extrabold text-[#f0ebe0]">
                           {room.name}
                         </span>
-                        <span className="border border-[#d6c9aa]/20 bg-[#1c2226] px-1.5 py-0.5 text-[9px] font-bold tracking-[0.1em] text-[#d6c9aa]/75">
-                          {room.isDefault ? 'СЕРВЕР' : 'КОМНАТА'}
+                        <span
+                          className={`inline-flex items-center gap-1 border px-1.5 py-0.5 text-[9px] font-bold tracking-[0.1em] ${
+                            room.mode === 'ctf'
+                              ? 'border-[#3b82f6]/55 bg-[#16253b] text-[#7cb2ff]'
+                              : 'border-[#d99b38]/45 bg-[#262015] text-[#f0b93c]'
+                          }`}
+                        >
+                          {room.mode === 'ctf' && <Flag className="h-2.5 w-2.5" />}
+                          {room.mode === 'ctf' ? 'ЗАХВАТ ФЛАГА' : 'КАЖДЫЙ ЗА СЕБЯ'}
                         </span>
                       </div>
                       <div className="mt-0.5 flex items-center gap-3 text-[11px] font-semibold text-[#d6c9aa]/75">
@@ -229,6 +274,13 @@ export function MultiplayerModal({
                             {room.playerCount}/{room.maxPlayers}
                           </span>
                         </span>
+                        {room.mode === 'ctf' && room.scores && (
+                          <span className="hud-num text-[11px] font-extrabold">
+                            <span className="text-[#60a5fa]">{room.scores.alpha}</span>
+                            <span className="mx-1 text-[#d6c9aa]/55">:</span>
+                            <span className="text-[#f87171]">{room.scores.bravo}</span>
+                          </span>
+                        )}
                         <span className="text-[#d6c9aa]/45">ID: {room.id}</span>
                       </div>
                     </div>
@@ -255,7 +307,7 @@ export function MultiplayerModal({
                       <button
                         type="button"
                         disabled={isFull || joiningId !== null}
-                        onClick={() => void handleJoin(room.id, room.name)}
+                        onClick={() => void handleJoin(room.id, room.name, room.mode)}
                         className="h-8 cursor-pointer border border-[#44d7f5] bg-[#44d7f5] px-4 text-xs font-extrabold tracking-[0.14em] text-[#0e1518] transition-colors hover:bg-[#6ee4fc] disabled:cursor-not-allowed disabled:opacity-45"
                         style={{ borderRadius: '2px' }}
                       >
@@ -271,8 +323,36 @@ export function MultiplayerModal({
 
         {/* Create custom room form */}
         <form onSubmit={(e) => void handleCreateAndJoin(e)} className="mt-4 border-t border-[#d6c9aa]/18 pt-4">
-          <div className="hud-label mb-1.5 text-[10px] font-extrabold tracking-[0.18em] text-[#d99b38]">
-            СОЗДАТЬ СВОЮ КОМНАТУ
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="hud-label text-[10px] font-extrabold tracking-[0.18em] text-[#d99b38]">
+              СОЗДАТЬ СВОЮ КОМНАТУ
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setNewRoomMode('ctf')}
+                className={`cursor-pointer border px-2 py-0.5 text-[9.5px] font-extrabold tracking-[0.08em] ${
+                  newRoomMode === 'ctf'
+                    ? 'border-[#3b82f6] bg-[#172842] text-[#7cb2ff]'
+                    : 'border-[#d6c9aa]/25 bg-[#111518] text-[#d6c9aa]/65'
+                }`}
+                style={{ borderRadius: '2px' }}
+              >
+                ЗАХВАТ ФЛАГА (2 КОМАНДЫ)
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewRoomMode('ffa')}
+                className={`cursor-pointer border px-2 py-0.5 text-[9.5px] font-extrabold tracking-[0.08em] ${
+                  newRoomMode === 'ffa'
+                    ? 'border-[#d99b38] bg-[#2a2113] text-[#f0b93c]'
+                    : 'border-[#d6c9aa]/25 bg-[#111518] text-[#d6c9aa]/65'
+                }`}
+                style={{ borderRadius: '2px' }}
+              >
+                КАЖДЫЙ ЗА СЕБЯ
+              </button>
+            </div>
           </div>
           <div className="flex gap-2">
             <input

@@ -1,8 +1,13 @@
 import type {
+  CtfEvent,
+  CtfHudState,
   MultiplayerDamageEvent,
   MultiplayerPlayerState,
+  MultiplayerRoomMode,
   MultiplayerRoomSummary,
+  MultiplayerVehicleState,
   OperatorClassId,
+  TeamId,
   Vec3,
   WeaponId,
 } from './types';
@@ -10,6 +15,8 @@ import type {
 export interface JoinRoomParams {
   roomId: string;
   roomName?: string;
+  mode?: MultiplayerRoomMode;
+  preferredTeam?: TeamId;
   playerName: string;
   classId: OperatorClassId;
   weaponId: WeaponId;
@@ -19,8 +26,11 @@ export interface WelcomePayload {
   playerId: string;
   roomId: string;
   roomName: string;
+  mode: MultiplayerRoomMode;
   player: MultiplayerPlayerState;
   players: MultiplayerPlayerState[];
+  vehicles: MultiplayerVehicleState[];
+  ctf: CtfHudState | null;
 }
 
 export interface MultiplayerClientHandlers {
@@ -29,9 +39,13 @@ export interface MultiplayerClientHandlers {
   onPlayerLeft?: (playerId: string) => void;
   onPlayerState?: (player: MultiplayerPlayerState) => void;
   onPlayerShot?: (msg: { shooterId: string; weaponId: WeaponId; muzzle: Vec3; end: Vec3 }) => void;
+  onPlayerExplosion?: (msg: { shooterId: string; origin: Vec3 }) => void;
+  onVehicleState?: (vehicle: MultiplayerVehicleState) => void;
   onPlayerDamaged?: (ev: MultiplayerDamageEvent) => void;
   onPlayerKilled?: (ev: MultiplayerDamageEvent) => void;
   onPlayerRespawned?: (player: MultiplayerPlayerState) => void;
+  onCtfState?: (ctf: CtfHudState) => void;
+  onCtfEvent?: (ev: CtfEvent) => void;
   onStatusChange?: (status: 'disconnected' | 'connecting' | 'connected') => void;
 }
 
@@ -54,6 +68,7 @@ export class MultiplayerClient {
   private reconnectTimer = 0;
   private pingTimer = 0;
   private lastStateSentMs = 0;
+  private lastVehicleSentMs = 0;
   private connectedOnce = false;
 
   constructor(handlers: MultiplayerClientHandlers) {
@@ -92,6 +107,8 @@ export class MultiplayerClient {
             type: 'join',
             roomId: params.roomId,
             roomName: params.roomName,
+            mode: params.mode,
+            preferredTeam: params.preferredTeam,
             playerName: params.playerName,
             classId: params.classId,
             weaponId: params.weaponId,
@@ -124,8 +141,11 @@ export class MultiplayerClient {
             playerId: String(msg.playerId),
             roomId: String(msg.roomId),
             roomName: String(msg.roomName),
+            mode: msg.mode === 'ffa' ? 'ffa' : 'ctf',
             player: msg.player as MultiplayerPlayerState,
             players: Array.isArray(msg.players) ? (msg.players as MultiplayerPlayerState[]) : [],
+            vehicles: Array.isArray(msg.vehicles) ? (msg.vehicles as MultiplayerVehicleState[]) : [],
+            ctf: (msg.ctf as CtfHudState | null) ?? null,
           };
           const isReconnect = this.connectedOnce;
           this.connectedOnce = true;
@@ -182,6 +202,8 @@ export class MultiplayerClient {
             type: 'join',
             roomId: params.roomId,
             roomName: params.roomName,
+            mode: params.mode,
+            preferredTeam: params.preferredTeam,
             playerName: params.playerName,
             classId: params.classId,
             weaponId: params.weaponId,
@@ -201,8 +223,11 @@ export class MultiplayerClient {
                 playerId: String(msg.playerId),
                 roomId: String(msg.roomId),
                 roomName: String(msg.roomName),
+                mode: msg.mode === 'ffa' ? 'ffa' : 'ctf',
                 player: msg.player as MultiplayerPlayerState,
                 players: Array.isArray(msg.players) ? (msg.players as MultiplayerPlayerState[]) : [],
+                vehicles: Array.isArray(msg.vehicles) ? (msg.vehicles as MultiplayerVehicleState[]) : [],
+                ctf: (msg.ctf as CtfHudState | null) ?? null,
               },
               true
             );
@@ -237,12 +262,23 @@ export class MultiplayerClient {
         muzzle: msg.muzzle as Vec3,
         end: msg.end as Vec3,
       });
+    } else if (type === 'player:explosion' && msg.origin) {
+      this.handlers.onPlayerExplosion?.({
+        shooterId: String(msg.shooterId),
+        origin: msg.origin as Vec3,
+      });
+    } else if (type === 'vehicle:state' && msg.vehicle) {
+      this.handlers.onVehicleState?.(msg.vehicle as MultiplayerVehicleState);
     } else if (type === 'player:damaged' && msg.event) {
       this.handlers.onPlayerDamaged?.(msg.event as MultiplayerDamageEvent);
     } else if (type === 'player:killed' && msg.event) {
       this.handlers.onPlayerKilled?.(msg.event as MultiplayerDamageEvent);
     } else if (type === 'player:respawned' && msg.player) {
       this.handlers.onPlayerRespawned?.(msg.player as MultiplayerPlayerState);
+    } else if (type === 'ctf:state' && msg.ctf) {
+      this.handlers.onCtfState?.(msg.ctf as CtfHudState);
+    } else if (type === 'ctf:event' && msg.event) {
+      this.handlers.onCtfEvent?.(msg.event as CtfEvent);
     }
   }
 
@@ -281,6 +317,39 @@ export class MultiplayerClient {
   sendExplosion(origin: Vec3) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'explosion', origin }));
+  }
+
+  sendVehicleEnter(vehicleId: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'vehicle:enter', vehicleId }));
+  }
+
+  sendVehicleExit() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'vehicle:exit' }));
+  }
+
+  sendVehicleState(
+    vehicle: {
+      id: string;
+      x: number;
+      z: number;
+      yaw: number;
+      speed: number;
+      steerAngle: number;
+    },
+    force = false
+  ) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const now = performance.now();
+    if (!force && now - this.lastVehicleSentMs < 48) return;
+    this.lastVehicleSentMs = now;
+    this.ws.send(JSON.stringify({ type: 'vehicle:state', ...vehicle }));
+  }
+
+  sendVehicleRam(targetPlayerId: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'vehicle:ram', targetPlayerId }));
   }
 
   private startPingLoop() {

@@ -14,6 +14,41 @@ export type PerkId = 'fast_reload' | 'heavy_armor' | 'adrenaline' | 'precision';
 
 export type VehicleId = 'suv' | 'hatchback';
 
+export type TeamId = 'alpha' | 'bravo';
+
+export type MultiplayerRoomMode = 'ctf' | 'ffa';
+
+export type FlagStatus = 'at_base' | 'carried' | 'dropped';
+
+export interface MultiplayerFlagState {
+  team: TeamId;
+  status: FlagStatus;
+  x: number;
+  y: number;
+  z: number;
+  carrierId: string | null;
+  carrierName: string | null;
+  droppedAt: number;
+}
+
+export interface CtfHudState {
+  scores: { alpha: number; bravo: number };
+  targetCaptures: number;
+  flags: Record<TeamId, MultiplayerFlagState>;
+  winnerTeam: TeamId | null;
+  resetAt: number;
+}
+
+export interface CtfEvent {
+  kind: 'pickup' | 'drop' | 'return' | 'capture' | 'victory';
+  flagTeam: TeamId;
+  actorId: string;
+  actorName: string;
+  actorTeam: TeamId;
+  scores: { alpha: number; bravo: number };
+  winnerTeam: TeamId | null;
+}
+
 export interface OperatorClassDef {
   id: OperatorClassId;
   name: string;
@@ -164,19 +199,34 @@ export interface RemotePlayerBlip {
   z: number;
   name: string;
   alive: boolean;
+  team: TeamId;
+  carryingFlag?: boolean;
 }
 
 export interface MultiplayerRoomSummary {
   id: string;
   name: string;
+  mode: MultiplayerRoomMode;
   playerCount: number;
   maxPlayers: number;
   isDefault: boolean;
+  scores?: { alpha: number; bravo: number };
+}
+
+export interface MultiplayerVehicleState {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  steerAngle: number;
+  driverId: string | null;
 }
 
 export interface MultiplayerPlayerState {
   id: string;
   name: string;
+  team: TeamId;
   classId: OperatorClassId;
   weaponId: WeaponId;
   x: number;
@@ -188,6 +238,7 @@ export interface MultiplayerPlayerState {
   sliding: boolean;
   sprinting: boolean;
   superSprinting: boolean;
+  vehicleId?: string | null;
   hp: number;
   maxHp: number;
   alive: boolean;
@@ -200,12 +251,14 @@ export interface MultiplayerPlayerState {
 export interface MultiplayerScoreRow {
   id: string;
   name: string;
+  team: TeamId;
   classId: OperatorClassId;
   kills: number;
   deaths: number;
   score: number;
   alive: boolean;
   isLocal: boolean;
+  carryingFlag?: boolean;
 }
 
 export interface MultiplayerDamageEvent {
@@ -239,6 +292,10 @@ export interface HudSnapshot {
   multiplayer: boolean;
   multiplayerRoomId: string;
   multiplayerRoomName: string;
+  multiplayerModeKind: MultiplayerRoomMode;
+  playerTeam: TeamId | null;
+  carryingEnemyFlag: boolean;
+  ctfState: CtfHudState | null;
   multiplayerPlayers: MultiplayerScoreRow[];
   respawnRemaining: number;
   hp: number;

@@ -1,5 +1,5 @@
 import type { HudSnapshot } from '../game/types';
-import { MAP_COLLIDERS } from '../game/worldData';
+import { FLAG_BASES, MAP_COLLIDERS } from '../game/worldData';
 
 interface MinimapProps {
   hud: HudSnapshot;
@@ -170,6 +170,49 @@ export function Minimap({ hud }: MinimapProps) {
             );
           })}
 
+          {/* Two-half sector divider & CTF bases/flags */}
+          {hud.multiplayer && hud.multiplayerModeKind === 'ctf' && (() => {
+            const dL = toMap(-78, 0);
+            const dR = toMap(78, 0);
+            const aBase = toMap(FLAG_BASES.alpha.x, FLAG_BASES.alpha.z);
+            const bBase = toMap(FLAG_BASES.bravo.x, FLAG_BASES.bravo.z);
+            const aFlagState = hud.ctfState?.flags.alpha;
+            const bFlagState = hud.ctfState?.flags.bravo;
+            const aFlagPt = aFlagState ? toMap(aFlagState.x, aFlagState.z) : aBase;
+            const bFlagPt = bFlagState ? toMap(bFlagState.x, bFlagState.z) : bBase;
+            return (
+              <g>
+                <line
+                  x1={dL.x}
+                  y1={dL.y}
+                  x2={dR.x}
+                  y2={dR.y}
+                  stroke="rgba(235, 216, 155, 0.72)"
+                  strokeWidth="1.4"
+                  strokeDasharray="4 3"
+                />
+                <rect x={aBase.x - 4} y={aBase.y - 4} width="8" height="8" fill="none" stroke="#3b82f6" strokeWidth="1.3" />
+                <rect x={bBase.x - 4} y={bBase.y - 4} width="8" height="8" fill="none" stroke="#ef4444" strokeWidth="1.3" />
+                {(!aFlagState || aFlagState.status !== 'carried') && (
+                  <polygon
+                    points={`${aFlagPt.x},${aFlagPt.y - 4.5} ${aFlagPt.x + 4},${aFlagPt.y + 3} ${aFlagPt.x - 4},${aFlagPt.y + 3}`}
+                    fill="#3b82f6"
+                    stroke="#ffffff"
+                    strokeWidth="0.9"
+                  />
+                )}
+                {(!bFlagState || bFlagState.status !== 'carried') && (
+                  <polygon
+                    points={`${bFlagPt.x},${bFlagPt.y - 4.5} ${bFlagPt.x + 4},${bFlagPt.y + 3} ${bFlagPt.x - 4},${bFlagPt.y + 3}`}
+                    fill="#ef4444"
+                    stroke="#ffffff"
+                    strokeWidth="0.9"
+                  />
+                )}
+              </g>
+            );
+          })()}
+
           {/* Remote multiplayer operators */}
           {hud.remotePlayerBlips.map((rp) => {
             const pt = toMap(rp.x, rp.z);
@@ -186,12 +229,21 @@ export function Minimap({ hud }: MinimapProps) {
                 />
               );
             }
+            const blipColor =
+              hud.multiplayerModeKind === 'ctf'
+                ? rp.team === 'alpha'
+                  ? '#3b82f6'
+                  : '#ef4444'
+                : '#ff5247';
             return (
               <g key={`mp-${rp.id}`}>
+                {rp.carryingFlag && (
+                  <circle cx={pt.x} cy={pt.y} r="7.2" fill="none" stroke="#f0b93c" strokeWidth="1.3" />
+                )}
                 <circle cx={pt.x} cy={pt.y} r="5.6" fill="rgba(0,0,0,0.7)" />
                 <polygon
                   points={`${pt.x},${pt.y - 4.4} ${pt.x + 4.4},${pt.y} ${pt.x},${pt.y + 4.4} ${pt.x - 4.4},${pt.y}`}
-                  fill="#ff5247"
+                  fill={blipColor}
                   stroke="#fff5eb"
                   strokeWidth="1"
                 />

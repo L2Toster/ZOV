@@ -304,11 +304,42 @@ async function createApp() {
     }
   }
 
+  function broadcastCtfUpdates(
+    roomId: string,
+    ctf: unknown,
+    ctfEvents: unknown[]
+  ) {
+    if (ctf) {
+      broadcastToRoom(roomId, {
+        type: 'ctf:state',
+        roomId,
+        ctf,
+      });
+    }
+    for (const ev of ctfEvents) {
+      broadcastToRoom(roomId, {
+        type: 'ctf:event',
+        roomId,
+        event: ev,
+      });
+    }
+  }
+
   function detachClientFromRoom(ws: WebSocket, meta: ClientMeta) {
     if (!meta.roomId) return;
     const prevRoomId = meta.roomId;
     meta.roomId = null;
     const res = roomManager.leaveRoom(prevRoomId, meta.playerId);
+    for (const v of res.releasedVehicles) {
+      broadcastToRoom(prevRoomId, {
+        type: 'vehicle:state',
+        roomId: prevRoomId,
+        vehicle: v,
+      });
+    }
+    if (res.ctfEvents.length > 0) {
+      broadcastCtfUpdates(prevRoomId, res.ctf, res.ctfEvents);
+    }
     if (res.removed) {
       broadcastToRoom(prevRoomId, {
         type: 'player:left',
@@ -353,6 +384,8 @@ async function createApp() {
         const joined = roomManager.joinRoom({
           roomId: typeof msg.roomId === 'string' ? msg.roomId : 'arena-1',
           roomName: typeof msg.roomName === 'string' ? msg.roomName : undefined,
+          mode: msg.mode,
+          preferredTeam: msg.preferredTeam,
           playerId: meta.playerId,
           playerName: msg.playerName,
           classId: msg.classId,
@@ -368,8 +401,11 @@ async function createApp() {
           playerId: meta.playerId,
           roomId: joined.roomId,
           roomName: joined.roomName,
+          mode: joined.mode,
           player: joined.player,
           players: joined.players,
+          vehicles: joined.vehicles,
+          ctf: joined.ctf,
         });
         broadcastToRoom(
           joined.roomId,
@@ -397,10 +433,106 @@ async function createApp() {
             meta.roomId,
             {
               type: 'player:state',
-              player: updated,
+              player: updated.player,
             },
             ws
           );
+          if (updated.ctfChanged || updated.ctfEvents.length > 0) {
+            if (updated.ctfEvents.length > 0) {
+              sendJson(ws, { type: 'player:state', player: updated.player });
+            }
+            broadcastCtfUpdates(meta.roomId, updated.ctf, updated.ctfEvents);
+          }
+        }
+        return;
+      }
+
+      if (type === 'vehicle:enter') {
+        const res = roomManager.enterVehicle(meta.roomId, meta.playerId, msg.vehicleId);
+        if (!res.ok) {
+          const snap = roomManager.getRoomSnapshot(meta.roomId);
+          if (snap) {
+            for (const v of snap.vehicles) {
+              sendJson(ws, { type: 'vehicle:state', roomId: meta.roomId, vehicle: v });
+            }
+          }
+          return;
+        }
+        for (const v of res.vehicles) {
+          broadcastToRoom(meta.roomId, {
+            type: 'vehicle:state',
+            roomId: meta.roomId,
+            vehicle: v,
+          });
+        }
+        broadcastToRoom(
+          meta.roomId,
+          {
+            type: 'player:state',
+            player: res.player,
+          },
+          ws
+        );
+        if (res.ctfEvents.length > 0) {
+          broadcastCtfUpdates(meta.roomId, res.ctf, res.ctfEvents);
+        }
+        return;
+      }
+
+      if (type === 'vehicle:exit') {
+        const res = roomManager.exitVehicle(meta.roomId, meta.playerId);
+        for (const v of res.vehicles) {
+          broadcastToRoom(meta.roomId, {
+            type: 'vehicle:state',
+            roomId: meta.roomId,
+            vehicle: v,
+          });
+        }
+        if (res.player) {
+          broadcastToRoom(
+            meta.roomId,
+            {
+              type: 'player:state',
+              player: res.player,
+            },
+            ws
+          );
+        }
+        return;
+      }
+
+      if (type === 'vehicle:state') {
+        const updatedVeh = roomManager.updateVehicleState(meta.roomId, meta.playerId, msg);
+        if (updatedVeh) {
+          broadcastToRoom(
+            meta.roomId,
+            {
+              type: 'vehicle:state',
+              roomId: meta.roomId,
+              vehicle: updatedVeh,
+            },
+            ws
+          );
+        }
+        return;
+      }
+
+      if (type === 'vehicle:ram') {
+        const targetId = typeof msg.targetPlayerId === 'string' ? msg.targetPlayerId : '';
+        const res = roomManager.processVehicleRam(meta.roomId, meta.playerId, targetId);
+        if (!res.accepted) return;
+        for (const v of res.releasedVehicles) {
+          broadcastToRoom(meta.roomId, { type: 'vehicle:state', roomId: meta.roomId, vehicle: v });
+        }
+        for (const ev of res.events) {
+          broadcastToRoom(meta.roomId, {
+            type: ev.killed ? 'player:killed' : 'player:damaged',
+            roomId: meta.roomId,
+            event: ev,
+          });
+        }
+        if (res.ctfEvents.length > 0) {
+          broadcastCtfUpdates(meta.roomId, res.ctf, res.ctfEvents);
         }
         return;
       }
@@ -426,12 +558,18 @@ async function createApp() {
           ws
         );
 
+        for (const v of res.releasedVehicles) {
+          broadcastToRoom(meta.roomId, { type: 'vehicle:state', roomId: meta.roomId, vehicle: v });
+        }
         for (const ev of res.events) {
           broadcastToRoom(meta.roomId, {
             type: ev.killed ? 'player:killed' : 'player:damaged',
             roomId: meta.roomId,
             event: ev,
           });
+        }
+        if (res.ctfEvents.length > 0) {
+          broadcastCtfUpdates(meta.roomId, res.ctf, res.ctfEvents);
         }
         return;
       }
@@ -443,12 +581,28 @@ async function createApp() {
           (msg.origin as { x: number; y: number; z: number }) || { x: 0, y: 0.5, z: 0 }
         );
         if (!res.accepted) return;
+        broadcastToRoom(
+          meta.roomId,
+          {
+            type: 'player:explosion',
+            roomId: meta.roomId,
+            shooterId: meta.playerId,
+            origin: res.origin,
+          },
+          ws
+        );
+        for (const v of res.releasedVehicles) {
+          broadcastToRoom(meta.roomId, { type: 'vehicle:state', roomId: meta.roomId, vehicle: v });
+        }
         for (const ev of res.events) {
           broadcastToRoom(meta.roomId, {
             type: ev.killed ? 'player:killed' : 'player:damaged',
             roomId: meta.roomId,
             event: ev,
           });
+        }
+        if (res.ctfEvents.length > 0) {
+          broadcastCtfUpdates(meta.roomId, res.ctf, res.ctfEvents);
         }
       }
     });
@@ -479,12 +633,28 @@ async function createApp() {
   heartbeatInterval.unref();
 
   const respawnInterval = setInterval(() => {
-    const respawned = roomManager.tickRespawns(Date.now());
+    const now = Date.now();
+    const respawned = roomManager.tickRespawns(now);
     for (const item of respawned) {
       broadcastToRoom(item.roomId, {
         type: 'player:respawned',
         roomId: item.roomId,
         player: item.player,
+      });
+    }
+    const ctfTick = roomManager.tickCtf(now);
+    for (const s of ctfTick.states) {
+      broadcastToRoom(s.roomId, {
+        type: 'ctf:state',
+        roomId: s.roomId,
+        ctf: s.ctf,
+      });
+    }
+    for (const e of ctfTick.events) {
+      broadcastToRoom(e.roomId, {
+        type: 'ctf:event',
+        roomId: e.roomId,
+        event: e.event,
       });
     }
   }, 250);

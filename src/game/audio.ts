@@ -32,6 +32,10 @@ export class GameAudio {
   private activeVoices = 0;
   private pendingTimeouts = new Set<number>();
   private disposed = false;
+  private listenerX = 0;
+  private listenerY = 1.68;
+  private listenerZ = 0;
+  private listenerYaw = 0;
 
   constructor() {
     try {
@@ -200,6 +204,59 @@ export class GameAudio {
 
   setMusicMode(mode: MusicMode) {
     this.musicMode = mode;
+  }
+
+  setListenerPose(x: number, y: number, z: number, yaw: number) {
+    if (Number.isFinite(x)) this.listenerX = x;
+    if (Number.isFinite(y)) this.listenerY = y;
+    if (Number.isFinite(z)) this.listenerZ = z;
+    if (Number.isFinite(yaw)) this.listenerYaw = yaw;
+  }
+
+  private connectSpatial(
+    srcHead: AudioNode,
+    ctx: AudioContext,
+    out: GainNode,
+    x: number,
+    y: number,
+    z: number,
+    refDist: number,
+    maxDist: number,
+    createdNodes: AudioNode[],
+    minAtten = 0
+  ): number {
+    const dx = x - this.listenerX;
+    const dy = y - this.listenerY;
+    const dz = z - this.listenerZ;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > maxDist && minAtten <= 0) return 0;
+
+    const rawAtten = refDist / (dist + refDist * 0.65);
+    const atten = Math.max(minAtten, Math.min(1, rawAtten));
+    if (atten <= 0.015) return 0;
+
+    const cosY = Math.cos(this.listenerYaw);
+    const sinY = Math.sin(this.listenerYaw);
+    const right = dx * cosY - dz * sinY;
+    const fwd = -dx * sinY - dz * cosY;
+
+    const panner = ctx.createStereoPanner();
+    const pan = dist < 0.35 ? 0 : Math.max(-0.96, Math.min(0.96, right / Math.max(2.6, dist * 0.62)));
+    panner.pan.value = pan;
+
+    const rearFilter = ctx.createBiquadFilter();
+    rearFilter.type = 'lowpass';
+    rearFilter.frequency.value = fwd < -0.35 ? 1950 : 16500;
+
+    const distGain = ctx.createGain();
+    distGain.gain.value = atten;
+
+    srcHead.connect(rearFilter);
+    rearFilter.connect(panner);
+    panner.connect(distGain);
+    distGain.connect(out);
+    createdNodes.push(rearFilter, panner, distGain);
+    return atten;
   }
 
   private buildNoiseBuffer() {
@@ -578,11 +635,195 @@ export class GameAudio {
     osc.stop(now + 0.19);
   }
 
-  playEnemyShot(distance: number, heavy: boolean) {
+  playRemoteFootstep(x: number, y: number, z: number, sprinting: boolean, superSprinting: boolean) {
+    const r = this.ready();
+    if (!r || !this.noiseBuffer) return;
+    const now = r.ctx.currentTime;
+    const maxDist = superSprinting ? 34 : sprinting ? 28 : 20;
+    const refDist = superSprinting ? 7.5 : sprinting ? 6.2 : 4.5;
+
+    const src = r.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = r.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime((superSprinting ? 720 : sprinting ? 560 : 420) + Math.random() * 140, now);
+    f.Q.value = 0.85;
+    const g = r.ctx.createGain();
+    const vol = superSprinting ? 0.24 : sprinting ? 0.18 : 0.11;
+    g.gain.setValueAtTime(vol, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    src.connect(f).connect(g);
+    const nodes: AudioNode[] = [src, f, g];
+    if (this.connectSpatial(g, r.ctx, r.out, x, y, z, refDist, maxDist, nodes) <= 0) {
+      src.disconnect();
+      f.disconnect();
+      g.disconnect();
+      return;
+    }
+    this.trackVoice(src, nodes);
+    src.start(now);
+    src.stop(now + 0.095);
+
+    if (this.canSpawnVoice()) {
+      const thump = r.ctx.createOscillator();
+      thump.type = 'sine';
+      thump.frequency.setValueAtTime(sprinting ? 102 : 84, now);
+      thump.frequency.exponentialRampToValueAtTime(36, now + 0.065);
+      const tg = r.ctx.createGain();
+      tg.gain.setValueAtTime(superSprinting ? 0.18 : sprinting ? 0.14 : 0.08, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+      thump.connect(tg);
+      const tNodes: AudioNode[] = [thump, tg];
+      if (this.connectSpatial(tg, r.ctx, r.out, x, y, z, refDist, maxDist, tNodes) > 0) {
+        this.trackVoice(thump, tNodes);
+        thump.start(now);
+        thump.stop(now + 0.08);
+      } else {
+        thump.disconnect();
+        tg.disconnect();
+      }
+    }
+  }
+
+  playRemoteWeaponShot(x: number, y: number, z: number, weaponId: string) {
+    const r = this.ready();
+    if (!r || !this.noiseBuffer) return;
+    const now = r.ctx.currentTime;
+    const isSniper = weaponId === 'sniper';
+    const isShotgun = weaponId === 'shotgun';
+    const isLauncher = weaponId === 'launcher';
+    const isSmg = weaponId === 'smg';
+    const refDist = isSniper || isLauncher ? 24 : 16;
+    const maxDist = isSniper || isLauncher ? 120 : 95;
+
+    const src = r.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = r.ctx.createBiquadFilter();
+    f.type = isShotgun || isLauncher ? 'lowpass' : 'bandpass';
+    const startFreq = isSniper ? 2900 : isShotgun ? 2100 : isLauncher ? 880 : isSmg ? 2100 : 1550;
+    const endFreq = isLauncher ? 140 : isSniper ? 240 : isSmg ? 560 : 320;
+    const dur = isSniper ? 0.36 : isShotgun ? 0.3 : isLauncher ? 0.28 : isSmg ? 0.085 : 0.15;
+    f.frequency.setValueAtTime(startFreq * (0.94 + Math.random() * 0.12), now);
+    f.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+
+    const g = r.ctx.createGain();
+    const baseGain = isSniper ? 0.44 : isShotgun ? 0.4 : isLauncher ? 0.36 : isSmg ? 0.24 : 0.32;
+    g.gain.setValueAtTime(baseGain, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.03);
+    src.connect(f).connect(g);
+
+    const nodes: AudioNode[] = [src, f, g];
+    if (this.connectSpatial(g, r.ctx, r.out, x, y, z, refDist, maxDist, nodes, 0.04) <= 0) {
+      src.disconnect();
+      f.disconnect();
+      g.disconnect();
+      return;
+    }
+    this.trackVoice(src, nodes);
+    src.start(now);
+    src.stop(now + dur + 0.05);
+
+    if (this.canSpawnVoice()) {
+      const punch = r.ctx.createOscillator();
+      punch.type = isLauncher ? 'sine' : 'triangle';
+      punch.frequency.setValueAtTime(isSniper ? 175 : isLauncher ? 135 : 165, now);
+      punch.frequency.exponentialRampToValueAtTime(36, now + 0.14);
+      const pg = r.ctx.createGain();
+      pg.gain.setValueAtTime(isSniper || isLauncher ? 0.34 : 0.2, now);
+      pg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      punch.connect(pg);
+      const pNodes: AudioNode[] = [punch, pg];
+      if (this.connectSpatial(pg, r.ctx, r.out, x, y, z, refDist, maxDist, pNodes, 0.04) > 0) {
+        this.trackVoice(punch, pNodes);
+        punch.start(now);
+        punch.stop(now + 0.17);
+      } else {
+        punch.disconnect();
+        pg.disconnect();
+      }
+    }
+  }
+
+  playRemoteExplosion(x: number, y: number, z: number) {
+    const r = this.ready();
+    if (!r || !this.noiseBuffer) return;
+    const now = r.ctx.currentTime;
+    const refDist = 26;
+    const maxDist = 135;
+
+    const src = r.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = r.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(1150, now);
+    f.frequency.exponentialRampToValueAtTime(62, now + 0.85);
+    const g = r.ctx.createGain();
+    g.gain.setValueAtTime(0.62, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+    src.connect(f).connect(g);
+    const nodes: AudioNode[] = [src, f, g];
+    if (this.connectSpatial(g, r.ctx, r.out, x, y, z, refDist, maxDist, nodes, 0.08) <= 0) {
+      src.disconnect();
+      f.disconnect();
+      g.disconnect();
+      return;
+    }
+    this.trackVoice(src, nodes);
+    src.start(now);
+    src.stop(now + 1.0);
+
+    if (this.canSpawnVoice()) {
+      const boom = r.ctx.createOscillator();
+      boom.type = 'sine';
+      boom.frequency.setValueAtTime(94, now);
+      boom.frequency.exponentialRampToValueAtTime(22, now + 0.56);
+      const bg = r.ctx.createGain();
+      bg.gain.setValueAtTime(0.56, now);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+      boom.connect(bg);
+      const bNodes: AudioNode[] = [boom, bg];
+      if (this.connectSpatial(bg, r.ctx, r.out, x, y, z, refDist, maxDist, bNodes, 0.08) > 0) {
+        this.trackVoice(boom, bNodes);
+        boom.start(now);
+        boom.stop(now + 0.64);
+      } else {
+        boom.disconnect();
+        bg.disconnect();
+      }
+    }
+  }
+
+  playRemoteCarPulse(x: number, y: number, z: number, speedAbs: number) {
+    const r = this.ready();
+    if (!r) return;
+    const now = r.ctx.currentTime;
+    const osc = r.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(48 + Math.min(20, Math.abs(speedAbs)) * 3.8, now);
+    const f = r.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 185;
+    const g = r.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.055, now + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(f).connect(g);
+    const nodes: AudioNode[] = [osc, f, g];
+    if (this.connectSpatial(g, r.ctx, r.out, x, y, z, 9, 44, nodes) <= 0) {
+      osc.disconnect();
+      f.disconnect();
+      g.disconnect();
+      return;
+    }
+    this.trackVoice(osc, nodes);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
+  playEnemyShot(distance: number, heavy: boolean, x?: number, y?: number, z?: number) {
     const r = this.ready();
     if (!r || !this.noiseBuffer) return;
     const safeDist = Number.isFinite(distance) ? Math.max(0, distance) : 24;
-    const atten = Math.max(0.12, Math.min(1, 24 / (safeDist + 8)));
     const now = r.ctx.currentTime;
     const src = r.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -591,10 +832,26 @@ export class GameAudio {
     f.frequency.setValueAtTime(heavy ? 480 : 1150, now);
     f.frequency.exponentialRampToValueAtTime(180, now + (heavy ? 0.28 : 0.13));
     const g = r.ctx.createGain();
-    g.gain.setValueAtTime((heavy ? 0.3 : 0.18) * atten, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.3 : 0.15));
-    src.connect(f).connect(g).connect(r.out);
-    this.trackVoice(src, [src, f, g]);
+
+    if (typeof x === 'number' && typeof z === 'number') {
+      g.gain.setValueAtTime(heavy ? 0.34 : 0.22, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.3 : 0.15));
+      src.connect(f).connect(g);
+      const nodes: AudioNode[] = [src, f, g];
+      if (this.connectSpatial(g, r.ctx, r.out, x, y ?? 1.5, z, 20, 95, nodes, 0.1) <= 0) {
+        src.disconnect();
+        f.disconnect();
+        g.disconnect();
+        return;
+      }
+      this.trackVoice(src, nodes);
+    } else {
+      const atten = Math.max(0.12, Math.min(1, 24 / (safeDist + 8)));
+      g.gain.setValueAtTime((heavy ? 0.3 : 0.18) * atten, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.3 : 0.15));
+      src.connect(f).connect(g).connect(r.out);
+      this.trackVoice(src, [src, f, g]);
+    }
     src.start(now);
     src.stop(now + 0.32);
   }

@@ -1,9 +1,42 @@
 export type ServerWeaponId = 'rifle' | 'shotgun' | 'sniper' | 'smg' | 'launcher';
 export type ServerClassId = 'assault' | 'sniper' | 'engineer' | 'scout';
+export type TeamId = 'alpha' | 'bravo';
+export type MultiplayerRoomMode = 'ctf' | 'ffa';
+export type FlagStatus = 'at_base' | 'carried' | 'dropped';
+
+export interface ServerFlagState {
+  team: TeamId;
+  status: FlagStatus;
+  x: number;
+  y: number;
+  z: number;
+  carrierId: string | null;
+  carrierName: string | null;
+  droppedAt: number;
+}
+
+export interface CtfRoomSnapshot {
+  scores: { alpha: number; bravo: number };
+  targetCaptures: number;
+  flags: Record<TeamId, ServerFlagState>;
+  winnerTeam: TeamId | null;
+  resetAt: number;
+}
+
+export interface CtfEvent {
+  kind: 'pickup' | 'drop' | 'return' | 'capture' | 'victory';
+  flagTeam: TeamId;
+  actorId: string;
+  actorName: string;
+  actorTeam: TeamId;
+  scores: { alpha: number; bravo: number };
+  winnerTeam: TeamId | null;
+}
 
 export interface ServerPlayerState {
   id: string;
   name: string;
+  team: TeamId;
   classId: ServerClassId;
   weaponId: ServerWeaponId;
   x: number;
@@ -15,6 +48,7 @@ export interface ServerPlayerState {
   sliding: boolean;
   sprinting: boolean;
   superSprinting: boolean;
+  vehicleId: string | null;
   hp: number;
   maxHp: number;
   alive: boolean;
@@ -24,12 +58,24 @@ export interface ServerPlayerState {
   score: number;
 }
 
+export interface ServerVehicleState {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  steerAngle: number;
+  driverId: string | null;
+}
+
 export interface MultiplayerRoomSummary {
   id: string;
   name: string;
+  mode: MultiplayerRoomMode;
   playerCount: number;
   maxPlayers: number;
   isDefault: boolean;
+  scores?: { alpha: number; bravo: number };
 }
 
 export interface SpawnPointDef {
@@ -75,21 +121,59 @@ export interface ProcessShotResult {
   muzzle: { x: number; y: number; z: number };
   end: { x: number; y: number; z: number };
   events: DamageEvent[];
+  releasedVehicles: ServerVehicleState[];
+  ctfEvents: CtfEvent[];
+  ctf: CtfRoomSnapshot | null;
 }
 
 interface InternalRoom {
   id: string;
   name: string;
+  mode: MultiplayerRoomMode;
   maxPlayers: number;
   isDefault: boolean;
   createdAt: number;
   players: Map<string, ServerPlayerState>;
+  vehicles: Map<string, ServerVehicleState>;
+  ctf: CtfRoomSnapshot;
   lastShotAt: Map<string, number>;
+  lastExplosionAt: Map<string, number>;
+  lastRamAt: Map<string, number>;
 }
+
+const INITIAL_VEHICLES: Omit<ServerVehicleState, 'speed' | 'steerAngle' | 'driverId'>[] = [
+  { id: 'veh-suv', x: -7.2, z: 27.6, yaw: -0.18 },
+  { id: 'veh-hatch', x: 10.5, z: -34.5, yaw: Math.PI - 0.16 },
+];
+
+export const FLAG_BASES: Record<TeamId, { x: number; y: number; z: number }> = {
+  alpha: { x: 0, y: 0, z: 42 },
+  bravo: { x: 0, y: 0, z: -42 },
+};
+
+export const TEAM_SPAWN_POINTS: Record<TeamId, SpawnPointDef[]> = {
+  alpha: [
+    { x: -5.5, y: 0, z: 38, yaw: 0 },
+    { x: 5.5, y: 0, z: 38, yaw: 0 },
+    { x: -16, y: 0, z: 34, yaw: -0.25 },
+    { x: 18, y: 0, z: 34, yaw: 0.25 },
+  ],
+  bravo: [
+    { x: -11.5, y: 0, z: -38, yaw: Math.PI },
+    { x: 11.5, y: 0, z: -38, yaw: Math.PI },
+    { x: -16, y: 0, z: -34, yaw: Math.PI + 0.25 },
+    { x: 18, y: 0, z: -34, yaw: Math.PI - 0.25 },
+  ],
+};
 
 const PLAYABLE_RADIUS = 86;
 export const RESPAWN_DELAY_MS = 2500;
 export const DEFAULT_MAX_PLAYERS = 8;
+export const TARGET_CAPTURES = 3;
+export const FLAG_AUTO_RETURN_MS = 20_000;
+export const VICTORY_RESET_MS = 5_000;
+const FLAG_PICKUP_RADIUS = 2.5;
+const BASE_CAPTURE_RADIUS = 2.8;
 
 const CLASS_MAX_HP: Record<ServerClassId, number> = {
   assault: 115,
@@ -201,6 +285,59 @@ export function normalizeWeaponId(raw: unknown): ServerWeaponId {
   return 'rifle';
 }
 
+export function normalizeRoomMode(raw: unknown): MultiplayerRoomMode {
+  return raw === 'ffa' ? 'ffa' : 'ctf';
+}
+
+export function normalizeTeamId(raw: unknown): TeamId | null {
+  if (raw === 'alpha' || raw === 'bravo') return raw;
+  return null;
+}
+
+function createInitialCtfState(): CtfRoomSnapshot {
+  return {
+    scores: { alpha: 0, bravo: 0 },
+    targetCaptures: TARGET_CAPTURES,
+    flags: {
+      alpha: {
+        team: 'alpha',
+        status: 'at_base',
+        x: FLAG_BASES.alpha.x,
+        y: FLAG_BASES.alpha.y,
+        z: FLAG_BASES.alpha.z,
+        carrierId: null,
+        carrierName: null,
+        droppedAt: 0,
+      },
+      bravo: {
+        team: 'bravo',
+        status: 'at_base',
+        x: FLAG_BASES.bravo.x,
+        y: FLAG_BASES.bravo.y,
+        z: FLAG_BASES.bravo.z,
+        carrierId: null,
+        carrierName: null,
+        droppedAt: 0,
+      },
+    },
+    winnerTeam: null,
+    resetAt: 0,
+  };
+}
+
+function cloneCtfSnapshot(ctf: CtfRoomSnapshot): CtfRoomSnapshot {
+  return {
+    scores: { ...ctf.scores },
+    targetCaptures: ctf.targetCaptures,
+    flags: {
+      alpha: { ...ctf.flags.alpha },
+      bravo: { ...ctf.flags.bravo },
+    },
+    winnerTeam: ctf.winnerTeam,
+    resetAt: ctf.resetAt,
+  };
+}
+
 function clampCoord(val: unknown, fallback: number, min = -PLAYABLE_RADIUS, max = PLAYABLE_RADIUS): number {
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -272,31 +409,308 @@ export function pickFarthestSpawn(existingPlayers: Iterable<ServerPlayerState>, 
   return best;
 }
 
+export function pickTeamSpawn(
+  existingPlayers: Iterable<ServerPlayerState>,
+  team: TeamId,
+  seedIndex = 0
+): SpawnPointDef {
+  const pool = TEAM_SPAWN_POINTS[team];
+  const opponents: ServerPlayerState[] = [];
+  for (const p of existingPlayers) {
+    if (p.alive && p.team !== team) opponents.push(p);
+  }
+  if (opponents.length === 0) {
+    return pool[Math.abs(seedIndex) % pool.length];
+  }
+  let best = pool[0];
+  let bestMinDist = -1;
+  for (const sp of pool) {
+    let minDist = Infinity;
+    for (const op of opponents) {
+      const d = Math.hypot(sp.x - op.x, sp.z - op.z);
+      if (d < minDist) minDist = d;
+    }
+    if (minDist > bestMinDist) {
+      bestMinDist = minDist;
+      best = sp;
+    }
+  }
+  return best;
+}
+
+function pickBalancedTeam(room: InternalRoom, preferredRaw?: unknown): TeamId {
+  let alphaCount = 0;
+  let bravoCount = 0;
+  for (const p of room.players.values()) {
+    if (p.team === 'alpha') alphaCount += 1;
+    else bravoCount += 1;
+  }
+  const preferred = normalizeTeamId(preferredRaw);
+  if (preferred) {
+    const chosenCount = preferred === 'alpha' ? alphaCount : bravoCount;
+    const otherCount = preferred === 'alpha' ? bravoCount : alphaCount;
+    if (chosenCount < Math.ceil(room.maxPlayers / 2) && chosenCount - otherCount < 2) {
+      return preferred;
+    }
+  }
+  return alphaCount <= bravoCount ? 'alpha' : 'bravo';
+}
+
 export class MultiplayerRoomManager {
   private rooms = new Map<string, InternalRoom>();
   private spawnCounter = 0;
 
   constructor() {
-    this.createOrEnsureRoom('arena-1', 'Сектор Заря · Основной сервер', true);
-    this.createOrEnsureRoom('arena-2', 'Полигон · Свободный бой', true);
+    this.createOrEnsureRoom('arena-1', 'Сектор Заря · Захват флага', true, 'ctf');
+    this.createOrEnsureRoom('arena-2', 'Полигон · Каждый за себя', true, 'ffa');
   }
 
-  createOrEnsureRoom(rawId: string, rawName?: string, isDefault = false): InternalRoom {
+  createOrEnsureRoom(
+    rawId: string,
+    rawName?: string,
+    isDefault = false,
+    rawMode: unknown = 'ctf'
+  ): InternalRoom {
     const id = sanitizeRoomId(rawId);
     const existing = this.rooms.get(id);
     if (existing) return existing;
 
+    const vehicles = new Map<string, ServerVehicleState>();
+    for (const v of INITIAL_VEHICLES) {
+      vehicles.set(v.id, {
+        id: v.id,
+        x: v.x,
+        z: v.z,
+        yaw: v.yaw,
+        speed: 0,
+        steerAngle: 0,
+        driverId: null,
+      });
+    }
+
     const room: InternalRoom = {
       id,
       name: sanitizeRoomName(rawName, id),
+      mode: normalizeRoomMode(rawMode),
       maxPlayers: DEFAULT_MAX_PLAYERS,
       isDefault,
       createdAt: Date.now(),
       players: new Map(),
+      vehicles,
+      ctf: createInitialCtfState(),
       lastShotAt: new Map(),
+      lastExplosionAt: new Map(),
+      lastRamAt: new Map(),
     };
     this.rooms.set(id, room);
     return room;
+  }
+
+  private releasePlayerVehicles(room: InternalRoom, playerId: string): ServerVehicleState[] {
+    const released: ServerVehicleState[] = [];
+    for (const v of room.vehicles.values()) {
+      if (v.driverId === playerId) {
+        v.driverId = null;
+        v.speed = 0;
+        v.steerAngle = 0;
+        released.push({ ...v });
+      }
+    }
+    const p = room.players.get(playerId);
+    if (p) p.vehicleId = null;
+    return released;
+  }
+
+  private dropPlayerFlag(room: InternalRoom, player: ServerPlayerState, nowMs: number): CtfEvent | null {
+    if (room.mode !== 'ctf') return null;
+    for (const team of ['alpha', 'bravo'] as const) {
+      const flag = room.ctf.flags[team];
+      if (flag.status === 'carried' && flag.carrierId === player.id) {
+        flag.status = 'dropped';
+        flag.x = player.x;
+        flag.y = Math.max(0, player.y);
+        flag.z = player.z;
+        flag.carrierId = null;
+        flag.carrierName = null;
+        flag.droppedAt = nowMs;
+        return {
+          kind: 'drop',
+          flagTeam: team,
+          actorId: player.id,
+          actorName: player.name,
+          actorTeam: player.team,
+          scores: { ...room.ctf.scores },
+          winnerTeam: room.ctf.winnerTeam,
+        };
+      }
+    }
+    return null;
+  }
+
+  private stepRoomCtf(room: InternalRoom, nowMs: number): { changed: boolean; events: CtfEvent[] } {
+    if (room.mode !== 'ctf') return { changed: false, events: [] };
+    const events: CtfEvent[] = [];
+    let changed = false;
+
+    if (room.ctf.winnerTeam) {
+      if (nowMs >= room.ctf.resetAt) {
+        room.ctf = createInitialCtfState();
+        changed = true;
+      }
+      return { changed, events };
+    }
+
+    // Auto-return untouched dropped flags + sync carried flag coordinates
+    for (const team of ['alpha', 'bravo'] as const) {
+      const flag = room.ctf.flags[team];
+      if (flag.status === 'dropped' && nowMs - flag.droppedAt >= FLAG_AUTO_RETURN_MS) {
+        flag.status = 'at_base';
+        flag.x = FLAG_BASES[team].x;
+        flag.y = FLAG_BASES.alpha.y;
+        flag.z = FLAG_BASES[team].z;
+        flag.carrierId = null;
+        flag.carrierName = null;
+        flag.droppedAt = 0;
+        changed = true;
+        events.push({
+          kind: 'return',
+          flagTeam: team,
+          actorId: 'system',
+          actorName: team === 'alpha' ? 'АЛЬФА' : 'БРАВО',
+          actorTeam: team,
+          scores: { ...room.ctf.scores },
+          winnerTeam: room.ctf.winnerTeam,
+        });
+      } else if (flag.status === 'carried' && flag.carrierId) {
+        const carrier = room.players.get(flag.carrierId);
+        if (!carrier || !carrier.alive || carrier.vehicleId) {
+          flag.status = 'dropped';
+          if (carrier) {
+            flag.x = carrier.x;
+            flag.y = Math.max(0, carrier.y);
+            flag.z = carrier.z;
+          }
+          flag.carrierId = null;
+          flag.carrierName = null;
+          flag.droppedAt = nowMs;
+          changed = true;
+          events.push({
+            kind: 'drop',
+            flagTeam: team,
+            actorId: carrier?.id ?? 'system',
+            actorName: carrier?.name ?? '',
+            actorTeam: carrier?.team ?? (team === 'alpha' ? 'bravo' : 'alpha'),
+            scores: { ...room.ctf.scores },
+            winnerTeam: room.ctf.winnerTeam,
+          });
+        } else if (flag.x !== carrier.x || flag.z !== carrier.z) {
+          flag.x = carrier.x;
+          flag.y = Math.max(0, carrier.y);
+          flag.z = carrier.z;
+        }
+      }
+    }
+
+    // Check flag pickups, returns, and captures for alive on-foot players
+    for (const player of room.players.values()) {
+      if (!player.alive || player.vehicleId) continue;
+      const ownTeam = player.team;
+      const enemyTeam: TeamId = ownTeam === 'alpha' ? 'bravo' : 'alpha';
+
+      // Return own dropped flag
+      const ownFlag = room.ctf.flags[ownTeam];
+      if (ownFlag.status === 'dropped' && Math.hypot(player.x - ownFlag.x, player.z - ownFlag.z) <= FLAG_PICKUP_RADIUS) {
+        ownFlag.status = 'at_base';
+        ownFlag.x = FLAG_BASES[ownTeam].x;
+        ownFlag.y = FLAG_BASES[ownTeam].y;
+        ownFlag.z = FLAG_BASES[ownTeam].z;
+        ownFlag.carrierId = null;
+        ownFlag.carrierName = null;
+        ownFlag.droppedAt = 0;
+        player.score += 50;
+        changed = true;
+        events.push({
+          kind: 'return',
+          flagTeam: ownTeam,
+          actorId: player.id,
+          actorName: player.name,
+          actorTeam: ownTeam,
+          scores: { ...room.ctf.scores },
+          winnerTeam: room.ctf.winnerTeam,
+        });
+      }
+
+      // Pick up enemy flag
+      const enemyFlag = room.ctf.flags[enemyTeam];
+      if (
+        (enemyFlag.status === 'at_base' || enemyFlag.status === 'dropped') &&
+        Math.hypot(player.x - enemyFlag.x, player.z - enemyFlag.z) <= FLAG_PICKUP_RADIUS
+      ) {
+        enemyFlag.status = 'carried';
+        enemyFlag.carrierId = player.id;
+        enemyFlag.carrierName = player.name;
+        enemyFlag.x = player.x;
+        enemyFlag.y = Math.max(0, player.y);
+        enemyFlag.z = player.z;
+        enemyFlag.droppedAt = 0;
+        changed = true;
+        events.push({
+          kind: 'pickup',
+          flagTeam: enemyTeam,
+          actorId: player.id,
+          actorName: player.name,
+          actorTeam: ownTeam,
+          scores: { ...room.ctf.scores },
+          winnerTeam: room.ctf.winnerTeam,
+        });
+      }
+
+      // Capture enemy flag at own base while own flag is safely at base
+      if (
+        enemyFlag.status === 'carried' &&
+        enemyFlag.carrierId === player.id &&
+        ownFlag.status === 'at_base' &&
+        Math.hypot(player.x - FLAG_BASES[ownTeam].x, player.z - FLAG_BASES[ownTeam].z) <= BASE_CAPTURE_RADIUS
+      ) {
+        enemyFlag.status = 'at_base';
+        enemyFlag.x = FLAG_BASES[enemyTeam].x;
+        enemyFlag.y = FLAG_BASES[enemyTeam].y;
+        enemyFlag.z = FLAG_BASES[enemyTeam].z;
+        enemyFlag.carrierId = null;
+        enemyFlag.carrierName = null;
+        enemyFlag.droppedAt = 0;
+
+        room.ctf.scores[ownTeam] += 1;
+        player.score += 250;
+        changed = true;
+
+        if (room.ctf.scores[ownTeam] >= room.ctf.targetCaptures) {
+          room.ctf.winnerTeam = ownTeam;
+          room.ctf.resetAt = nowMs + VICTORY_RESET_MS;
+          events.push({
+            kind: 'victory',
+            flagTeam: enemyTeam,
+            actorId: player.id,
+            actorName: player.name,
+            actorTeam: ownTeam,
+            scores: { ...room.ctf.scores },
+            winnerTeam: ownTeam,
+          });
+        } else {
+          events.push({
+            kind: 'capture',
+            flagTeam: enemyTeam,
+            actorId: player.id,
+            actorName: player.name,
+            actorTeam: ownTeam,
+            scores: { ...room.ctf.scores },
+            winnerTeam: null,
+          });
+        }
+      }
+    }
+
+    return { changed, events };
   }
 
   listRooms(): MultiplayerRoomSummary[] {
@@ -305,9 +719,11 @@ export class MultiplayerRoomManager {
       list.push({
         id: r.id,
         name: r.name,
+        mode: r.mode,
         playerCount: r.players.size,
         maxPlayers: r.maxPlayers,
         isDefault: r.isDefault,
+        scores: r.mode === 'ctf' ? { ...r.ctf.scores } : undefined,
       });
     }
     list.sort((a, b) => {
@@ -318,36 +734,60 @@ export class MultiplayerRoomManager {
     return list;
   }
 
-  getRoomSnapshot(roomId: string): { roomId: string; roomName: string; players: ServerPlayerState[] } | null {
+  getRoomSnapshot(roomId: string): {
+    roomId: string;
+    roomName: string;
+    mode: MultiplayerRoomMode;
+    players: ServerPlayerState[];
+    vehicles: ServerVehicleState[];
+    ctf: CtfRoomSnapshot | null;
+  } | null {
     const room = this.rooms.get(sanitizeRoomId(roomId));
     if (!room) return null;
     return {
       roomId: room.id,
       roomName: room.name,
+      mode: room.mode,
       players: Array.from(room.players.values()).map((p) => ({ ...p })),
+      vehicles: Array.from(room.vehicles.values()).map((v) => ({ ...v })),
+      ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
     };
   }
 
   joinRoom(opts: {
     roomId: string;
     roomName?: string;
+    mode?: unknown;
+    preferredTeam?: unknown;
     playerId: string;
     playerName?: unknown;
     classId?: unknown;
     weaponId?: unknown;
   }):
-    | { ok: true; roomId: string; roomName: string; player: ServerPlayerState; players: ServerPlayerState[] }
+    | {
+        ok: true;
+        roomId: string;
+        roomName: string;
+        mode: MultiplayerRoomMode;
+        player: ServerPlayerState;
+        players: ServerPlayerState[];
+        vehicles: ServerVehicleState[];
+        ctf: CtfRoomSnapshot | null;
+      }
     | { ok: false; reason: string } {
     const roomId = sanitizeRoomId(opts.roomId);
-    const room = this.createOrEnsureRoom(roomId, opts.roomName, false);
+    const room = this.createOrEnsureRoom(roomId, opts.roomName, false, opts.mode);
     const existing = room.players.get(opts.playerId);
     if (existing) {
       return {
         ok: true,
         roomId: room.id,
         roomName: room.name,
+        mode: room.mode,
         player: { ...existing },
         players: Array.from(room.players.values()).map((p) => ({ ...p })),
+        vehicles: Array.from(room.vehicles.values()).map((v) => ({ ...v })),
+        ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
       };
     }
 
@@ -358,11 +798,16 @@ export class MultiplayerRoomManager {
     const classId = normalizeClassId(opts.classId);
     const weaponId = normalizeWeaponId(opts.weaponId);
     const maxHp = CLASS_MAX_HP[classId];
-    const spawn = pickFarthestSpawn(room.players.values(), this.spawnCounter++);
+    const team = pickBalancedTeam(room, opts.preferredTeam);
+    const spawn =
+      room.mode === 'ctf'
+        ? pickTeamSpawn(room.players.values(), team, this.spawnCounter++)
+        : pickFarthestSpawn(room.players.values(), this.spawnCounter++);
 
     const player: ServerPlayerState = {
       id: opts.playerId,
       name: sanitizeCallsign(opts.playerName),
+      team,
       classId,
       weaponId,
       x: spawn.x,
@@ -374,6 +819,7 @@ export class MultiplayerRoomManager {
       sliding: false,
       sprinting: false,
       superSprinting: false,
+      vehicleId: null,
       hp: maxHp,
       maxHp,
       alive: true,
@@ -388,30 +834,66 @@ export class MultiplayerRoomManager {
       ok: true,
       roomId: room.id,
       roomName: room.name,
+      mode: room.mode,
       player: { ...player },
       players: Array.from(room.players.values()).map((p) => ({ ...p })),
+      vehicles: Array.from(room.vehicles.values()).map((v) => ({ ...v })),
+      ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
     };
   }
 
-  leaveRoom(roomId: string, playerId: string): { removed: boolean; roomId: string } {
+  leaveRoom(
+    roomId: string,
+    playerId: string,
+    nowMs = Date.now()
+  ): {
+    removed: boolean;
+    roomId: string;
+    releasedVehicles: ServerVehicleState[];
+    ctfEvents: CtfEvent[];
+    ctf: CtfRoomSnapshot | null;
+  } {
     const id = sanitizeRoomId(roomId);
     const room = this.rooms.get(id);
-    if (!room) return { removed: false, roomId: id };
+    if (!room) return { removed: false, roomId: id, releasedVehicles: [], ctfEvents: [], ctf: null };
 
+    const player = room.players.get(playerId);
+    const ctfEvents: CtfEvent[] = [];
+    if (player) {
+      const dropped = this.dropPlayerFlag(room, player, nowMs);
+      if (dropped) ctfEvents.push(dropped);
+    }
+
+    const releasedVehicles = this.releasePlayerVehicles(room, playerId);
     const removed = room.players.delete(playerId);
     room.lastShotAt.delete(playerId);
+    room.lastExplosionAt.delete(playerId);
+    room.lastRamAt.delete(playerId);
 
     if (room.players.size === 0 && !room.isDefault) {
       this.rooms.delete(id);
+      return { removed, roomId: id, releasedVehicles, ctfEvents, ctf: null };
     }
-    return { removed, roomId: id };
+    return {
+      removed,
+      roomId: id,
+      releasedVehicles,
+      ctfEvents,
+      ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+    };
   }
 
   updatePlayerState(
     roomId: string,
     playerId: string,
-    patch: Record<string, unknown>
-  ): ServerPlayerState | null {
+    patch: Record<string, unknown>,
+    nowMs = Date.now()
+  ): {
+    player: ServerPlayerState;
+    ctfChanged: boolean;
+    ctfEvents: CtfEvent[];
+    ctf: CtfRoomSnapshot | null;
+  } | null {
     const room = this.rooms.get(sanitizeRoomId(roomId));
     if (!room) return null;
     const player = room.players.get(playerId);
@@ -442,7 +924,198 @@ export class MultiplayerRoomManager {
     if (typeof patch.weaponId === 'string') {
       player.weaponId = normalizeWeaponId(patch.weaponId);
     }
-    return { ...player };
+
+    const ctfStep = this.stepRoomCtf(room, nowMs);
+    return {
+      player: { ...player },
+      ctfChanged: ctfStep.changed,
+      ctfEvents: ctfStep.events,
+      ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+    };
+  }
+
+  enterVehicle(
+    roomId: string,
+    playerId: string,
+    rawVehicleId: unknown,
+    nowMs = Date.now()
+  ):
+    | {
+        ok: true;
+        vehicles: ServerVehicleState[];
+        player: ServerPlayerState;
+        ctfEvents: CtfEvent[];
+        ctf: CtfRoomSnapshot | null;
+      }
+    | { ok: false; reason: string } {
+    const room = this.rooms.get(sanitizeRoomId(roomId));
+    const player = room?.players.get(playerId);
+    if (!room || !player || !player.alive) {
+      return { ok: false, reason: 'unavailable' };
+    }
+    const vehId = typeof rawVehicleId === 'string' ? rawVehicleId : '';
+    const vehicle = room.vehicles.get(vehId);
+    if (!vehicle) {
+      return { ok: false, reason: 'vehicle_not_found' };
+    }
+    if (vehicle.driverId && vehicle.driverId !== playerId) {
+      return { ok: false, reason: 'vehicle_occupied' };
+    }
+
+    const ctfEvents: CtfEvent[] = [];
+    const dropped = this.dropPlayerFlag(room, player, nowMs);
+    if (dropped) ctfEvents.push(dropped);
+
+    const updated: ServerVehicleState[] = [];
+    for (const v of room.vehicles.values()) {
+      if (v.id !== vehicle.id && v.driverId === playerId) {
+        v.driverId = null;
+        v.speed = 0;
+        v.steerAngle = 0;
+        updated.push({ ...v });
+      }
+    }
+
+    vehicle.driverId = playerId;
+    player.vehicleId = vehicle.id;
+    player.crouching = false;
+    player.sliding = false;
+    player.sprinting = false;
+    player.superSprinting = false;
+    updated.push({ ...vehicle });
+
+    return {
+      ok: true,
+      vehicles: updated,
+      player: { ...player },
+      ctfEvents,
+      ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+    };
+  }
+
+  exitVehicle(roomId: string, playerId: string): { vehicles: ServerVehicleState[]; player: ServerPlayerState | null } {
+    const room = this.rooms.get(sanitizeRoomId(roomId));
+    if (!room) return { vehicles: [], player: null };
+    const vehicles = this.releasePlayerVehicles(room, playerId);
+    const p = room.players.get(playerId);
+    return { vehicles, player: p ? { ...p } : null };
+  }
+
+  updateVehicleState(
+    roomId: string,
+    playerId: string,
+    patch: Record<string, unknown>
+  ): ServerVehicleState | null {
+    const room = this.rooms.get(sanitizeRoomId(roomId));
+    const player = room?.players.get(playerId);
+    if (!room || !player || !player.alive) return null;
+
+    const vehId = typeof patch.vehicleId === 'string' ? patch.vehicleId : player.vehicleId || '';
+    const vehicle = room.vehicles.get(vehId);
+    if (!vehicle || vehicle.driverId !== playerId) return null;
+
+    let x = clampCoord(patch.x, vehicle.x);
+    let z = clampCoord(patch.z, vehicle.z);
+    const dist = Math.hypot(x, z);
+    if (dist > PLAYABLE_RADIUS) {
+      const s = PLAYABLE_RADIUS / dist;
+      x *= s;
+      z *= s;
+    }
+
+    vehicle.x = Number(x.toFixed(3));
+    vehicle.z = Number(z.toFixed(3));
+    vehicle.yaw = Number(clampCoord(patch.yaw, vehicle.yaw, -100, 100).toFixed(4));
+    vehicle.speed = Number(clampCoord(patch.speed, vehicle.speed, -10, 17).toFixed(2));
+    vehicle.steerAngle = Number(clampCoord(patch.steerAngle, vehicle.steerAngle, -0.8, 0.8).toFixed(3));
+
+    player.x = vehicle.x;
+    player.z = vehicle.z;
+    player.yaw = vehicle.yaw;
+
+    return { ...vehicle };
+  }
+
+  processVehicleRam(
+    roomId: string,
+    driverId: string,
+    targetPlayerId: string,
+    nowMs = Date.now()
+  ): {
+    accepted: boolean;
+    events: DamageEvent[];
+    releasedVehicles: ServerVehicleState[];
+    ctfEvents: CtfEvent[];
+    ctf: CtfRoomSnapshot | null;
+  } {
+    const room = this.rooms.get(sanitizeRoomId(roomId));
+    const driver = room?.players.get(driverId);
+    const victim = room?.players.get(targetPlayerId);
+    if (!room || !driver || !driver.alive || !victim || !victim.alive || driverId === targetPlayerId) {
+      return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+    }
+    if (room.mode === 'ctf' && driver.team === victim.team) {
+      return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+    }
+    if (!driver.vehicleId) {
+      return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+    }
+    const vehicle = room.vehicles.get(driver.vehicleId);
+    if (!vehicle || vehicle.driverId !== driverId || Math.abs(vehicle.speed) < 3.5) {
+      return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+    }
+    const lastRam = room.lastRamAt.get(`${driverId}:${targetPlayerId}`) ?? 0;
+    if (nowMs - lastRam < 450) {
+      return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+    }
+    const dist = Math.hypot(victim.x - vehicle.x, victim.z - vehicle.z);
+    if (dist > 4.8) {
+      return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+    }
+
+    room.lastRamAt.set(`${driverId}:${targetPlayerId}`, nowMs);
+    const dmg = Math.max(18, Math.round(Math.abs(vehicle.speed) * 9.0));
+    victim.hp = Math.max(0, victim.hp - dmg);
+
+    let killed = false;
+    let releasedVehicles: ServerVehicleState[] = [];
+    const ctfEvents: CtfEvent[] = [];
+    if (victim.hp <= 0) {
+      killed = true;
+      victim.alive = false;
+      victim.respawnAt = nowMs + RESPAWN_DELAY_MS;
+      victim.deaths += 1;
+      driver.kills += 1;
+      driver.score += 130;
+      releasedVehicles = this.releasePlayerVehicles(room, victim.id);
+      const dropped = this.dropPlayerFlag(room, victim, nowMs);
+      if (dropped) ctfEvents.push(dropped);
+    }
+
+    return {
+      accepted: true,
+      releasedVehicles,
+      ctfEvents,
+      ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+      events: [
+        {
+          targetPlayerId: victim.id,
+          attackerId: driver.id,
+          damage: dmg,
+          hp: victim.hp,
+          maxHp: victim.maxHp,
+          isHead: false,
+          explosion: false,
+          killed,
+          killerName: driver.name,
+          victimName: victim.name,
+          killerKills: driver.kills,
+          killerScore: driver.score,
+          victimDeaths: victim.deaths,
+          respawnAt: victim.respawnAt,
+        },
+      ],
+    };
   }
 
   processShot(
@@ -459,21 +1132,23 @@ export class MultiplayerRoomManager {
     const end = sanitizeVec3(input.end, { x: muzzle.x, y: muzzle.y, z: muzzle.z - 20 });
 
     if (!room || !shooter) {
-      return { accepted: false, reason: 'player_not_in_room', weaponId, muzzle, end, events: [] };
+      return { accepted: false, reason: 'player_not_in_room', weaponId, muzzle, end, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
-    if (!shooter.alive) {
-      return { accepted: false, reason: 'shooter_dead', weaponId, muzzle, end, events: [] };
+    if (!shooter.alive || shooter.vehicleId) {
+      return { accepted: false, reason: 'shooter_unavailable', weaponId, muzzle, end, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
 
     const spec = SERVER_WEAPONS[weaponId];
     const lastAt = room.lastShotAt.get(shooterId) ?? 0;
     if (nowMs - lastAt < spec.fireIntervalMs * 0.7) {
-      return { accepted: false, reason: 'rate_limited', weaponId, muzzle, end, events: [] };
+      return { accepted: false, reason: 'rate_limited', weaponId, muzzle, end, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
     room.lastShotAt.set(shooterId, nowMs);
     shooter.weaponId = weaponId;
 
     const events: DamageEvent[] = [];
+    const releasedVehicles: ServerVehicleState[] = [];
+    const ctfEvents: CtfEvent[] = [];
     const hits = Array.isArray(input.hits) ? input.hits.slice(0, spec.pellets) : [];
 
     for (const h of hits) {
@@ -481,6 +1156,7 @@ export class MultiplayerRoomManager {
       if (h.targetPlayerId === shooterId) continue;
       const victim = room.players.get(h.targetPlayerId);
       if (!victim || !victim.alive) continue;
+      if (room.mode === 'ctf' && victim.team === shooter.team) continue;
 
       const dist = Math.hypot(victim.x - shooter.x, victim.z - shooter.z);
       if (dist > spec.range + 6) continue;
@@ -498,6 +1174,9 @@ export class MultiplayerRoomManager {
         victim.deaths += 1;
         shooter.kills += 1;
         shooter.score += isHead ? 175 : 100;
+        releasedVehicles.push(...this.releasePlayerVehicles(room, victim.id));
+        const dropped = this.dropPlayerFlag(room, victim, nowMs);
+        if (dropped) ctfEvents.push(dropped);
       }
 
       events.push({
@@ -518,7 +1197,16 @@ export class MultiplayerRoomManager {
       });
     }
 
-    return { accepted: true, weaponId, muzzle, end, events };
+    return {
+      accepted: true,
+      weaponId,
+      muzzle,
+      end,
+      events,
+      releasedVehicles,
+      ctfEvents,
+      ctf: ctfEvents.length > 0 && room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+    };
   }
 
   processExplosion(
@@ -526,22 +1214,40 @@ export class MultiplayerRoomManager {
     shooterId: string,
     origin: { x: number; y: number; z: number },
     nowMs = Date.now()
-  ): { accepted: boolean; origin: { x: number; y: number; z: number }; events: DamageEvent[] } {
+  ): {
+    accepted: boolean;
+    reason?: string;
+    origin: { x: number; y: number; z: number };
+    events: DamageEvent[];
+    releasedVehicles: ServerVehicleState[];
+    ctfEvents: CtfEvent[];
+    ctf: CtfRoomSnapshot | null;
+  } {
     const room = this.rooms.get(sanitizeRoomId(roomId));
     const shooter = room?.players.get(shooterId);
     const cleanOrigin = sanitizeVec3(origin, { x: 0, y: 0.5, z: 0 });
     if (!room || !shooter) {
-      return { accepted: false, origin: cleanOrigin, events: [] };
+      return { accepted: false, reason: 'player_not_in_room', origin: cleanOrigin, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
+
+    const lastExp = room.lastExplosionAt.get(shooterId) ?? 0;
+    if (nowMs - lastExp < 420) {
+      return { accepted: false, reason: 'rate_limited', origin: cleanOrigin, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
+    }
+    room.lastExplosionAt.set(shooterId, nowMs);
 
     const blastRadius = SERVER_WEAPONS.launcher.splashRadius ?? 7.4;
     const maxDamage = SERVER_WEAPONS.launcher.damage;
     const events: DamageEvent[] = [];
+    const releasedVehicles: ServerVehicleState[] = [];
+    const ctfEvents: CtfEvent[] = [];
 
     for (const victim of room.players.values()) {
       if (!victim.alive) continue;
-      const dist = Math.hypot(victim.x - cleanOrigin.x, victim.z - cleanOrigin.z);
       const isSelf = victim.id === shooter.id;
+      if (room.mode === 'ctf' && !isSelf && victim.team === shooter.team) continue;
+
+      const dist = Math.hypot(victim.x - cleanOrigin.x, victim.z - cleanOrigin.z);
       const rawDmg = computeServerExplosionDamage(dist, isSelf ? blastRadius * 0.65 : blastRadius, isSelf ? 32 : maxDamage);
       if (rawDmg <= 0) continue;
 
@@ -556,6 +1262,9 @@ export class MultiplayerRoomManager {
           shooter.kills += 1;
           shooter.score += 125;
         }
+        releasedVehicles.push(...this.releasePlayerVehicles(room, victim.id));
+        const dropped = this.dropPlayerFlag(room, victim, nowMs);
+        if (dropped) ctfEvents.push(dropped);
       }
 
       events.push({
@@ -576,7 +1285,14 @@ export class MultiplayerRoomManager {
       });
     }
 
-    return { accepted: true, origin: cleanOrigin, events };
+    return {
+      accepted: true,
+      origin: cleanOrigin,
+      events,
+      releasedVehicles,
+      ctfEvents,
+      ctf: ctfEvents.length > 0 && room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+    };
   }
 
   tickRespawns(nowMs = Date.now()): Array<{ roomId: string; player: ServerPlayerState }> {
@@ -584,7 +1300,10 @@ export class MultiplayerRoomManager {
     for (const room of this.rooms.values()) {
       for (const player of room.players.values()) {
         if (!player.alive && nowMs >= player.respawnAt) {
-          const sp = pickFarthestSpawn(room.players.values(), this.spawnCounter++);
+          const sp =
+            room.mode === 'ctf'
+              ? pickTeamSpawn(room.players.values(), player.team, this.spawnCounter++)
+              : pickFarthestSpawn(room.players.values(), this.spawnCounter++);
           player.x = sp.x;
           player.y = sp.y;
           player.z = sp.z;
@@ -594,6 +1313,7 @@ export class MultiplayerRoomManager {
           player.sliding = false;
           player.sprinting = false;
           player.superSprinting = false;
+          player.vehicleId = null;
           player.hp = player.maxHp;
           player.alive = true;
           player.respawnAt = 0;
@@ -602,5 +1322,24 @@ export class MultiplayerRoomManager {
       }
     }
     return respawned;
+  }
+
+  tickCtf(nowMs = Date.now()): {
+    states: Array<{ roomId: string; ctf: CtfRoomSnapshot }>;
+    events: Array<{ roomId: string; event: CtfEvent }>;
+  } {
+    const states: Array<{ roomId: string; ctf: CtfRoomSnapshot }> = [];
+    const events: Array<{ roomId: string; event: CtfEvent }> = [];
+    for (const room of this.rooms.values()) {
+      if (room.mode !== 'ctf') continue;
+      const step = this.stepRoomCtf(room, nowMs);
+      if (step.changed || step.events.length > 0) {
+        states.push({ roomId: room.id, ctf: cloneCtfSnapshot(room.ctf) });
+      }
+      for (const ev of step.events) {
+        events.push({ roomId: room.id, event: ev });
+      }
+    }
+    return { states, events };
   }
 }

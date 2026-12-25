@@ -1,4 +1,4 @@
-import { Eye, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Eye, Flag, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type { HudSnapshot, WeaponId } from '../game/types';
 import { WEAPONS } from '../game/worldData';
 import { Minimap } from './Minimap';
@@ -183,9 +183,58 @@ export function GameHud({
         </div>
       )}
 
-      {/* Wave Banner (top-center clear of Radar Tower dish and top-left HUD) */}
+      {/* CTF Top-Center Team Score & Flag Status Panel */}
+      {hud.multiplayer && hud.multiplayerModeKind === 'ctf' && hud.ctfState && !hud.bossActive && (
+        <div
+          className="fixed left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-3 border border-[#d6c9aa]/35 bg-[#121618]/90 px-4 py-1.5"
+          style={{ borderRadius: '3px' }}
+        >
+          <div className="flex items-center gap-2">
+            <div className="text-right">
+              <div className="hud-label text-[9.5px] font-extrabold tracking-[0.14em] text-[#60a5fa]">АЛЬФА</div>
+              <div className="text-[9.5px] font-bold text-[#d6c9aa]/80">
+                {hud.ctfState.flags.alpha.status === 'at_base'
+                  ? 'На базе'
+                  : hud.ctfState.flags.alpha.status === 'carried'
+                  ? `Несёт ${hud.ctfState.flags.alpha.carrierName ?? '...'}`
+                  : 'Сброшен'}
+              </div>
+            </div>
+            <div className="hud-num min-w-[30px] border border-[#3b82f6]/60 bg-[#172842] px-2 py-0.5 text-center text-xl font-extrabold leading-none text-[#f0ebe0]">
+              {hud.ctfState.scores.alpha}
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center px-1">
+            <span className="hud-label text-[8.5px] font-extrabold tracking-[0.18em] text-[#d6c9aa]/70">ЗАХВАТ ФЛАГА</span>
+            <span className="hud-num text-[10px] font-bold text-[#f0b93c]">ДО {hud.ctfState.targetCaptures}</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="hud-num min-w-[30px] border border-[#ef4444]/60 bg-[#3a1618] px-2 py-0.5 text-center text-xl font-extrabold leading-none text-[#f0ebe0]">
+              {hud.ctfState.scores.bravo}
+            </div>
+            <div className="text-left">
+              <div className="hud-label text-[9.5px] font-extrabold tracking-[0.14em] text-[#f87171]">БРАВО</div>
+              <div className="text-[9.5px] font-bold text-[#d6c9aa]/80">
+                {hud.ctfState.flags.bravo.status === 'at_base'
+                  ? 'На базе'
+                  : hud.ctfState.flags.bravo.status === 'carried'
+                  ? `Несёт ${hud.ctfState.flags.bravo.carrierName ?? '...'}`
+                  : 'Сброшен'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Wave / CTF Banner */}
       {hud.waveBannerText && !hud.bossActive && (
-        <div className="fixed left-1/2 top-5 z-20 max-w-[36vw] -translate-x-1/2 border-y border-[#e0a23b]/75 bg-[#14181a]/86 px-6 py-1.5 text-center">
+        <div
+          className={`fixed left-1/2 z-20 max-w-[38vw] -translate-x-1/2 border-y border-[#e0a23b]/75 bg-[#14181a]/88 px-6 py-1.5 text-center ${
+            hud.multiplayer && hud.multiplayerModeKind === 'ctf' && hud.ctfState ? 'top-16' : 'top-5'
+          }`}
+        >
           <div className="hud-label truncate text-base font-extrabold tracking-[0.2em] text-[#f0ebe0] md:text-lg">
             {hud.waveBannerText}
           </div>
@@ -211,10 +260,34 @@ export function GameHud({
           <Minimap hud={hud} />
           <div className="flex flex-col gap-2 pt-0.5">
             {hud.multiplayer ? (
-              <div className="flex items-baseline gap-2.5 border-l-2 border-[#44d7f5] bg-[#14181a]/80 px-3 py-1">
+              <div
+                className="flex items-baseline gap-2.5 border-l-2 bg-[#14181a]/82 px-3 py-1"
+                style={{
+                  borderColor:
+                    hud.multiplayerModeKind === 'ctf'
+                      ? hud.playerTeam === 'bravo'
+                        ? '#ef4444'
+                        : '#3b82f6'
+                      : '#44d7f5',
+                }}
+              >
                 <div>
-                  <div className="hud-label text-[10px] font-bold text-[#44d7f5]">СЕТЕВОЙ БОЙ</div>
-                  <div className="max-w-[118px] truncate text-xs font-extrabold leading-tight text-[#f0ebe0]">
+                  <div
+                    className="hud-label text-[10px] font-bold"
+                    style={{
+                      color:
+                        hud.multiplayerModeKind === 'ctf'
+                          ? hud.playerTeam === 'bravo'
+                            ? '#f87171'
+                            : '#60a5fa'
+                          : '#44d7f5',
+                    }}
+                  >
+                    {hud.multiplayerModeKind === 'ctf'
+                      ? `КОМАНДА ${hud.playerTeam === 'bravo' ? 'БРАВО' : 'АЛЬФА'}`
+                      : 'КАЖДЫЙ ЗА СЕБЯ'}
+                  </div>
+                  <div className="max-w-[126px] truncate text-xs font-extrabold leading-tight text-[#f0ebe0]">
                     {hud.multiplayerRoomName || hud.multiplayerRoomId}
                   </div>
                 </div>
@@ -254,7 +327,7 @@ export function GameHud({
         {/* Live Multiplayer Scoreboard */}
         {hud.multiplayer && hud.multiplayerPlayers.length > 0 && (
           <div
-            className="w-[248px] border border-[#d6c9aa]/28 bg-[#14181a]/82 px-2.5 py-2"
+            className="w-[258px] border border-[#d6c9aa]/28 bg-[#14181a]/84 px-2.5 py-2"
             style={{ borderRadius: '3px' }}
           >
             <div className="mb-1 flex items-center justify-between border-b border-[#d6c9aa]/15 pb-1 text-[9.5px] font-extrabold tracking-[0.14em] text-[#44d7f5]">
@@ -270,8 +343,15 @@ export function GameHud({
                   } ${!row.alive ? 'opacity-55' : ''}`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
+                    {hud.multiplayerModeKind === 'ctf' && (
+                      <span
+                        className="inline-block h-2.5 w-1.5 shrink-0"
+                        style={{ backgroundColor: row.team === 'alpha' ? '#3b82f6' : '#ef4444' }}
+                      />
+                    )}
                     <span className="hud-num text-[10px] text-[#d6c9aa]/65">{idx + 1}.</span>
                     <span className="truncate">{row.name}</span>
+                    {row.carryingFlag && <Flag className="h-3 w-3 shrink-0 text-[#f0b93c]" />}
                   </div>
                   <div className="hud-num shrink-0 text-[10.5px]">
                     <span className="text-[#d6c9aa]/80">
@@ -505,6 +585,16 @@ export function GameHud({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Carrying enemy flag alert */}
+      {hud.multiplayer && hud.carryingEnemyFlag && (
+        <div className="fixed bottom-24 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 border border-[#f0b93c] bg-[#2a210f]/92 px-4 py-1.5">
+          <Flag className="h-3.5 w-3.5 text-[#f0b93c]" />
+          <span className="hud-label text-xs font-extrabold tracking-[0.14em] text-[#ffe8a3]">
+            ВЫ НЕСЁТЕ ФЛАГ ВРАГА — ДОСТАВЬТЕ НА СВОЮ БАЗУ
+          </span>
         </div>
       )}
 

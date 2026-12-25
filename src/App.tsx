@@ -19,7 +19,7 @@ import {
   submitScoreToGamePushServer,
   type RemoteLeaderboardEntry,
 } from './game/gamepushClient';
-import type { HudSnapshot, LoadoutConfig } from './game/types';
+import type { HudSnapshot, LoadoutConfig, MultiplayerRoomMode, TeamId } from './game/types';
 import {
   OPERATOR_CLASSES,
   PERK_DEFS,
@@ -42,6 +42,10 @@ const INITIAL_HUD: HudSnapshot = {
   multiplayer: false,
   multiplayerRoomId: '',
   multiplayerRoomName: '',
+  multiplayerModeKind: 'ctf',
+  playerTeam: null,
+  carryingEnemyFlag: false,
+  ctfState: null,
   multiplayerPlayers: [],
   respawnRemaining: 0,
   hp: PLAYER_MAX_HP + OPERATOR_CLASSES.assault.hpBonus,
@@ -201,6 +205,8 @@ export default function App() {
   const handleJoinMultiplayer = async (opts: {
     roomId: string;
     roomName?: string;
+    mode?: MultiplayerRoomMode;
+    preferredTeam?: TeamId;
     playerName: string;
   }) => {
     handlePlayerNameChange(opts.playerName);

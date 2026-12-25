@@ -6,6 +6,7 @@ import type {
   PerkDef,
   PerkId,
   PickupDef,
+  TeamId,
   Vec3,
   VehicleDef,
   WeaponId,
@@ -22,6 +23,31 @@ export const PLAYER_RADIUS = 0.55;
 export const PLAYER_EYE_HEIGHT = 1.68;
 export const PLAYER_CROUCH_HEIGHT = 1.08;
 export const PLAYER_MAX_HP = 100;
+
+export const TEAM_COLORS: Record<TeamId, { name: string; hex: string; num: number }> = {
+  alpha: { name: 'АЛЬФА', hex: '#3b82f6', num: 0x3b82f6 },
+  bravo: { name: 'БРАВО', hex: '#ef4444', num: 0xef4444 },
+};
+
+export const FLAG_BASES: Record<TeamId, Vec3> = {
+  alpha: { x: 0, y: 0, z: 42 },
+  bravo: { x: 0, y: 0, z: -42 },
+};
+
+export const TEAM_SPAWN_POINTS: Record<TeamId, Array<{ x: number; y: number; z: number; yaw: number }>> = {
+  alpha: [
+    { x: -5.5, y: 0, z: 38, yaw: 0 },
+    { x: 5.5, y: 0, z: 38, yaw: 0 },
+    { x: -16, y: 0, z: 34, yaw: -0.25 },
+    { x: 18, y: 0, z: 34, yaw: 0.25 },
+  ],
+  bravo: [
+    { x: -11.5, y: 0, z: -38, yaw: Math.PI },
+    { x: 11.5, y: 0, z: -38, yaw: Math.PI },
+    { x: -16, y: 0, z: -34, yaw: Math.PI + 0.25 },
+    { x: 18, y: 0, z: -34, yaw: Math.PI - 0.25 },
+  ],
+};
 
 export const WEAPONS: Record<WeaponId, WeaponSpec> = {
   rifle: {
@@ -277,8 +303,8 @@ export const VEHICLE_DEFS: VehicleDef[] = [
     z: 27.6,
     yaw: -0.18,
     color: 0x5d7080, // Calm metallic slate-blue civilian paint
-    maxSpeed: 23,
-    accel: 14.5,
+    maxSpeed: 13.5,
+    accel: 8.5,
     halfW: 1.05,
     halfL: 2.25,
   },
@@ -286,12 +312,12 @@ export const VEHICLE_DEFS: VehicleDef[] = [
     id: 'veh-hatch',
     kind: 'hatchback',
     name: 'Городской хэтчбек «Лада-С»',
-    x: 20.5,
-    z: 21.5,
-    yaw: 0.24,
+    x: 10.5,
+    z: -34.5,
+    yaw: Math.PI - 0.16,
     color: 0x9b3634, // Civilian deep metallic cherry red
-    maxSpeed: 25.5,
-    accel: 16.5,
+    maxSpeed: 15.0,
+    accel: 9.8,
     halfW: 0.96,
     halfL: 1.98,
   },

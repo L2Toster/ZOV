@@ -23,9 +23,11 @@ import {
 } from './rules';
 import {
   ENEMY_SPAWN_POINTS,
+  FLAG_BASES,
   MAP_COLLIDERS,
   PLAYER_RADIUS,
   PLAYER_SPAWN,
+  TEAM_SPAWN_POINTS,
   VEHICLE_DEFS,
   WEAPON_PICKUPS,
   WEAPONS,
@@ -61,6 +63,23 @@ test('all enemy spawn points, weapon pickups, and civilian vehicles are clear of
       true,
       `Vehicle ${vh.id} (${vh.x}, ${vh.z}) overlaps geometry`
     );
+  }
+  for (const team of ['alpha', 'bravo'] as const) {
+    const base = FLAG_BASES[team];
+    assert.equal(
+      isPositionClear(base.x, base.z, 1.2, MAP_COLLIDERS),
+      true,
+      `Flag base ${team} (${base.x}, ${base.z}) overlaps geometry`
+    );
+    for (const sp of TEAM_SPAWN_POINTS[team]) {
+      assert.equal(
+        isPositionClear(sp.x, sp.z, 0.7, MAP_COLLIDERS),
+        true,
+        `Team ${team} spawn (${sp.x}, ${sp.z}) overlaps geometry`
+      );
+      if (team === 'alpha') assert.ok(sp.z > 0, `Alpha spawn (${sp.x}, ${sp.z}) must be in South half`);
+      else assert.ok(sp.z < 0, `Bravo spawn (${sp.x}, ${sp.z}) must be in North half`);
+    }
   }
 });
 
