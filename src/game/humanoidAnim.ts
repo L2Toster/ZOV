@@ -44,9 +44,16 @@ export interface HumanoidAnimInput {
   weaponKind?: HumanoidWeaponKind;
   /** Optional per-character phase offset so bots don't breathe in unison. */
   idleSeed?: number;
+  /** True when operator is seated driving a vehicle (hides weapon, grips steering wheel). */
+  driving?: boolean;
+  /** Vehicle steering wheel angle in radians (+ = turning left, - = turning right). */
+  steerAngle?: number;
+  /** Tactical corner-peeking lean (-1 = left Q, 0 = upright, +1 = right E). */
+  lean?: number;
 }
 
 export interface HumanoidPose {
+  torsoPosX: number;
   torsoY: number;
   torsoRotX: number;
   torsoRotY: number;
@@ -161,6 +168,66 @@ export function computeHumanoidPose(input: HumanoidAnimInput): HumanoidPose {
   const strafe = Number.isFinite(input.strafeAngle ?? 0) ? (input.strafeAngle ?? 0) : 0;
   const seed = input.idleSeed ?? 0;
 
+  // --- Seated Vehicle Driving Pose (hips on cushion, knees bent, hands turning steering wheel!) ---
+  if (input.driving) {
+    const steer = clamp(Number.isFinite(input.steerAngle ?? 0) ? (input.steerAngle ?? 0) : 0, -0.75, 0.75);
+    const breathDrive = Math.sin(time * 2.1 + seed) * 0.008;
+    // Note: in +Z modelPivot, +X is character LEFT, -X is character RIGHT.
+    // Pressing D (right turn) sets steerAngle < 0 -> wheel rotates clockwise -> LEFT hand rises UP, RIGHT hand drops DOWN!
+    const steerFrac = steer / 0.58; // ~-1..1 across full lock
+    const leftLift = clamp(-steerFrac, -1, 1);
+    const rightLift = clamp(steerFrac, -1, 1);
+
+    // Dynamic 2-bone FK gripping 9 & 3 o'clock on wheel rim (~0.42m ahead, ~0.22m below shoulders)
+    // Upper arm raised forward (-X), forearm flexed UP/FORWARD (-X) to meet wheel rim naturally
+    const lShX = -0.96 - leftLift * 0.34;
+    const lShY = -0.06 + steerFrac * 0.14;
+    const lShZ = -0.18 - Math.max(0, leftLift) * 0.08 + Math.max(0, -leftLift) * 0.1;
+    const lElbX = -0.82 - leftLift * 0.14;
+    const lElbZ = 0.08 - steerFrac * 0.06;
+
+    const rShX = -0.96 - rightLift * 0.34;
+    const rShY = 0.06 + steerFrac * 0.14;
+    const rShZ = 0.18 + Math.max(0, rightLift) * 0.08 - Math.max(0, -rightLift) * 0.1;
+    const rElbX = -0.82 - rightLift * 0.14;
+    const rElbZ = -0.08 - steerFrac * 0.06;
+
+    return {
+      torsoPosX: 0,
+      torsoY: 0.52 + breathDrive,
+      torsoRotX: -0.16, // Relaxed slight recline into car seat backrest
+      torsoRotY: steerFrac * 0.08,
+      torsoRotZ: -steerFrac * 0.055, // Subtle natural corner lean
+      headRotX: 0.14 - pitch * 0.18, // Upright forward gaze through windshield
+      headRotY: steerFrac * 0.22, // Glance gently into turns!
+      headRotZ: steerFrac * 0.04,
+      leftHipX: -1.48,
+      rightHipX: -1.44,
+      leftHipZ: 0.08,
+      rightHipZ: -0.08,
+      leftKneeX: 1.42, // Natural seated 80-85 deg bend onto footwell
+      rightKneeX: 1.38,
+      leftAnkleX: -0.2,
+      rightAnkleX: -0.14,
+      weaponPosX: 0,
+      weaponPosY: 0.2,
+      weaponPosZ: 0.0,
+      weaponRotX: 0,
+      weaponRotY: 0,
+      weaponRotZ: 0,
+      rightShoulderX: rShX,
+      rightShoulderY: rShY,
+      rightShoulderZ: rShZ,
+      rightElbowX: rElbX,
+      rightElbowZ: rElbZ,
+      leftShoulderX: lShX,
+      leftShoulderY: lShY,
+      leftShoulderZ: lShZ,
+      leftElbowX: lElbX,
+      leftElbowZ: lElbZ,
+    };
+  }
+
   const moveBlend = clamp(speed / 3.2, 0, 1);
   const runBlend = clamp((speed - 3.6) / 3.2, 0, 1);
   const crouchBlend = input.sliding ? 0 : input.crouching ? 1 : 0;
@@ -229,11 +296,16 @@ export function computeHumanoidPose(input: HumanoidAnimInput): HumanoidPose {
     tac * 0.26 +
     moveBlend * 0.04 -
     recoil * 0.04;
+  const lean = input.sliding ? 0 : clamp(Number.isFinite(input.lean ?? 0) ? (input.lean ?? 0) : 0, -1, 1);
+  // In +Z forward modelPivot, +X is character LEFT and -X is character RIGHT:
+  // rotating around +Z by +rad tilts upper body toward -X (RIGHT), and shifting torsoPosX by -lean pushes spine right!
+  const torsoPosX = -lean * 0.14;
   // Counter-rotation twist between swinging legs & shoulders
   let torsoRotY = Math.cos(phase) * (0.09 * moveBlend + 0.05 * tac);
   // Subtle bladed right-shoulder shooter stance when aiming (left shoulder swings forward toward handguard!)
   if (raisedAim) torsoRotY -= 0.2;
-  let torsoRotZ = Math.sin(phase) * 0.032 * moveBlend + idleSwayZ - strafeSin * 0.07;
+  let torsoRotZ = Math.sin(phase) * 0.032 * moveBlend + idleSwayZ - strafeSin * 0.07 + lean * 0.34;
+  torsoY -= Math.abs(lean) * 0.035;
 
   // Override lower body + torso cleanly for tactical slide
   if (input.sliding) {
@@ -264,7 +336,7 @@ export function computeHumanoidPose(input: HumanoidAnimInput): HumanoidPose {
   const headRotY =
     idleScanY -
     torsoRotY * (raisedAim ? 0.94 : 0.55); // Eyes lock dead-straight downrange despite bladed shoulders!
-  const headRotZ = raisedAim ? -0.12 : 0; // Right cheek naturally leans onto AK stock!
+  const headRotZ = (raisedAim ? -0.12 : 0) + lean * 0.08; // Right cheek naturally leans onto AK stock + corner peek tilt!
 
   // --- Multi-Stage Reload Choreography ---
   let reloadDip = 0;
@@ -389,6 +461,7 @@ export function computeHumanoidPose(input: HumanoidAnimInput): HumanoidPose {
   const lElbZ = lElbBaseZ * (1 - tac);
 
   return {
+    torsoPosX,
     torsoY,
     torsoRotX,
     torsoRotY,

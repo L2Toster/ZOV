@@ -200,3 +200,118 @@ test('leg support height grounds standing pose at 0.88 and lowers smoothly in cr
   assert.ok(expDamp(0, 1, 12, 0.016) > 0 && expDamp(0, 1, 12, 0.016) < 1);
   assert.equal(expDamp(Number.NaN, 0.5, 12, 0.016), 0.5);
 });
+
+test('driving pose seats operator naturally and articulates arms opposite ways when steering', () => {
+  const straight = computeHumanoidPose({
+    time: 0,
+    stridePhase: 0,
+    moveSpeed: 0,
+    pitch: 0,
+    crouching: false,
+    sliding: false,
+    sprinting: false,
+    superSprinting: false,
+    ads: false,
+    firing: false,
+    reloadProgress: 0,
+    recoilKick: 0,
+    driving: true,
+    steerAngle: 0,
+  });
+  const turnRight = computeHumanoidPose({
+    time: 0,
+    stridePhase: 0,
+    moveSpeed: 0,
+    pitch: 0,
+    crouching: false,
+    sliding: false,
+    sprinting: false,
+    superSprinting: false,
+    ads: false,
+    firing: false,
+    reloadProgress: 0,
+    recoilKick: 0,
+    driving: true,
+    steerAngle: -0.58, // Pressing D (right turn)
+  });
+  const turnLeft = computeHumanoidPose({
+    time: 0,
+    stridePhase: 0,
+    moveSpeed: 0,
+    pitch: 0,
+    crouching: false,
+    sliding: false,
+    sprinting: false,
+    superSprinting: false,
+    ads: false,
+    firing: false,
+    reloadProgress: 0,
+    recoilKick: 0,
+    driving: true,
+    steerAngle: 0.58, // Pressing A (left turn)
+  });
+
+  assert.ok(straight.torsoY < 0.6, `driver pelvis should sit low on cushion, got ${straight.torsoY}`);
+  assert.ok(straight.leftKneeX > 1.2 && straight.rightKneeX > 1.2, 'driver knees should bend forward into footwell');
+  assert.ok(straight.leftShoulderX < -0.7 && straight.rightShoulderX < -0.7, 'both arms should reach forward onto wheel');
+  assert.ok(turnRight.leftShoulderX < turnRight.rightShoulderX - 0.3, 'turning right should raise left arm above right');
+  assert.ok(turnLeft.rightShoulderX < turnLeft.leftShoulderX - 0.3, 'turning left should raise right arm above left');
+  assert.ok(turnRight.headRotY < turnLeft.headRotY, 'head should glance naturally into the turn direction');
+});
+
+test('tactical lean tilts upper body left/right and shifts torso laterally while keeping knees anatomical', () => {
+  const leanLeft = computeHumanoidPose({
+    time: 0,
+    stridePhase: 0,
+    moveSpeed: 0,
+    pitch: 0,
+    crouching: false,
+    sliding: false,
+    sprinting: false,
+    superSprinting: false,
+    ads: true,
+    firing: false,
+    reloadProgress: 0,
+    recoilKick: 0,
+    lean: -1,
+  });
+  const leanRight = computeHumanoidPose({
+    time: 0,
+    stridePhase: 0,
+    moveSpeed: 0,
+    pitch: 0,
+    crouching: false,
+    sliding: false,
+    sprinting: false,
+    superSprinting: false,
+    ads: true,
+    firing: false,
+    reloadProgress: 0,
+    recoilKick: 0,
+    lean: 1,
+  });
+  const upright = computeHumanoidPose({
+    time: 0,
+    stridePhase: 0,
+    moveSpeed: 0,
+    pitch: 0,
+    crouching: false,
+    sliding: false,
+    sprinting: false,
+    superSprinting: false,
+    ads: true,
+    firing: false,
+    reloadProgress: 0,
+    recoilKick: 0,
+    lean: 0,
+  });
+
+  // In +Z modelPivot: +X is left, -X is right. lean=+1 shifts torso toward -X and tilts +Z positive!
+  assert.ok(leanLeft.torsoPosX > 0.1 && leanRight.torsoPosX < -0.1, 'lean must shift upper body laterally opposite ways');
+  assert.ok(leanRight.torsoRotZ > upright.torsoRotZ + 0.25, 'lean right must tilt spine right (+Z)');
+  assert.ok(leanLeft.torsoRotZ < upright.torsoRotZ - 0.25, 'lean left must tilt spine left (-Z)');
+  assert.ok(leanLeft.torsoY < upright.torsoY && leanRight.torsoY < upright.torsoY, 'leaning lowers shoulder/eye arc slightly');
+  assert.ok(leanLeft.leftKneeX >= 0 && leanRight.rightKneeX >= 0, 'knees stay anatomical during lean');
+});
+
+

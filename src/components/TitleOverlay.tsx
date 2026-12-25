@@ -374,7 +374,7 @@ export function TitleOverlay({
       {/* Bottom single-line control cue */}
       <div className="relative z-10 flex items-center justify-center pt-2">
         <p className="hud-label text-[11px] font-semibold tracking-[0.1em] text-[#ebe5d8]/88 md:text-[12px]">
-          WASD Движение · Мышь / F Огонь · ПКМ Прицел · V Вид 1/3 · E Сесть / Подобрать · Shift+C Подкат · R Перезарядка
+          WASD Движение · Q/E Наклон · Мышь / F Огонь · ПКМ Прицел · V Вид 1/3 · E Сесть / Взять · Shift+C Подкат · R Перезарядка
         </p>
       </div>
     </div>

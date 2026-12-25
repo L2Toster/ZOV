@@ -53,6 +53,7 @@ export interface ServerPlayerState {
   superSprinting: boolean;
   ads: boolean;
   reloading: boolean;
+  lean: number;
   vehicleId: string | null;
   hp: number;
   maxHp: number;
@@ -828,6 +829,7 @@ export class MultiplayerRoomManager {
       superSprinting: false,
       ads: false,
       reloading: false,
+      lean: 0,
       vehicleId: null,
       hp: maxHp,
       maxHp,
@@ -931,6 +933,7 @@ export class MultiplayerRoomManager {
     player.superSprinting = Boolean(patch.superSprinting);
     player.ads = Boolean(patch.ads);
     player.reloading = Boolean(patch.reloading);
+    player.lean = Number(clampCoord(patch.lean, 0, -1, 1).toFixed(2));
 
     if (typeof patch.weaponId === 'string') {
       player.weaponId = normalizeWeaponId(patch.weaponId);
@@ -993,6 +996,7 @@ export class MultiplayerRoomManager {
     player.sliding = false;
     player.sprinting = false;
     player.superSprinting = false;
+    player.lean = 0;
     updated.push({ ...vehicle });
 
     return {
@@ -1334,6 +1338,7 @@ export class MultiplayerRoomManager {
           player.sliding = false;
           player.sprinting = false;
           player.superSprinting = false;
+          player.lean = 0;
           player.vehicleId = null;
           player.hp = player.maxHp;
           player.alive = true;

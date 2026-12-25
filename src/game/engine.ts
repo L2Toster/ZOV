@@ -200,6 +200,8 @@ interface RemotePlayerEntity {
   superSprinting: boolean;
   ads: boolean;
   reloading: boolean;
+  lean: number;
+  targetLean: number;
   recoilKick: number;
   fireStanceTimer: number;
   reloadProgress: number;
@@ -448,6 +450,9 @@ export class FpsEngine {
   private playerPitch = 0;
   private eyeHeight = PLAYER_EYE_HEIGHT;
   private cameraRoll = 0;
+  private leanTarget = 0; // -1 left (Q), 0 upright, +1 right (E)
+  private leanAmount = 0;
+  private readonly _upAxis = new THREE.Vector3(0, 1, 0);
   private landDip = 0;
   private onGround = true;
   private wasOnGround = true;
@@ -2055,6 +2060,8 @@ export class FpsEngine {
         superSprinting: p.superSprinting,
         ads: Boolean(p.ads),
         reloading: Boolean(p.reloading),
+        lean: Number(p.lean ?? 0),
+        targetLean: Number(p.lean ?? 0),
         recoilKick: 0,
         fireStanceTimer: 0,
         reloadProgress: 0,
@@ -2118,6 +2125,7 @@ export class FpsEngine {
     rp.superSprinting = p.superSprinting;
     rp.ads = Boolean(p.ads);
     rp.reloading = Boolean(p.reloading);
+    rp.targetLean = Math.max(-1, Math.min(1, Number(p.lean ?? 0) || 0));
     rp.vehicleId = p.vehicleId ?? null;
     rp.hp = p.hp;
     rp.maxHp = p.maxHp;
@@ -2130,7 +2138,7 @@ export class FpsEngine {
     if (teamChanged) {
       setOperatorTeamColor(rp.rig, this.multiplayerModeKind === 'ctf' ? p.team : null, cls.accent);
     }
-    rp.rig.root.visible = p.alive && !rp.vehicleId;
+    rp.rig.root.visible = p.alive;
     if (rp.lastBadgeHp !== p.hp || rp.lastBadgeName !== p.name || teamChanged) {
       rp.lastBadgeHp = p.hp;
       rp.lastBadgeName = p.name;
@@ -2168,13 +2176,23 @@ export class FpsEngine {
         this.localPlayerAlive = false;
         this.localPlayerRespawnAt = ev.respawnAt || Date.now() + 2500;
         this.localMpDeaths = ev.victimDeaths;
-        this.activeVehicle = null;
+        if (this.activeVehicle) {
+          this.activeVehicle.rig.setDriverArmsVisible(false, this.activeVehicle.steerAngle);
+          this.activeVehicle.driverId = null;
+          this.activeVehicle = null;
+          this.restoreOperatorRigDefaults();
+          this.cameraMode = this.savedCameraModeBeforeCar;
+          this.inspectFront = false;
+        }
         this.ads = false;
+        this.leanTarget = 0;
+        this.leanAmount = 0;
         this.sprinting = false;
         this.superSprinting = false;
         this.superSprintLatch = false;
         this.mouseFireHeld = false;
         this.weaponAnchor.visible = false;
+        this.operatorRig.root.visible = false;
         this.audio.updateCarEngine(0, false);
       }
     } else {
@@ -2225,6 +2243,7 @@ export class FpsEngine {
     const legRate = rate;
     const armRate = rate + 4;
     const hipY = expDamp(torsoGroup.position.y, pose.torsoY, legRate, dt);
+    torsoGroup.position.x = expDamp(torsoGroup.position.x, pose.torsoPosX, legRate, dt);
     torsoGroup.position.y = hipY;
     leftHip.position.y = hipY;
     rightHip.position.y = hipY;
@@ -2314,11 +2333,71 @@ export class FpsEngine {
       }
 
       if (rp.vehicleId) {
-        rp.rig.root.visible = false;
-        rp.footstepDistAccum = 0;
-        continue;
+        const vh = this.vehicles.find((item) => item.def.id === rp.vehicleId);
+        if (vh) {
+          vh.rig.bodyPivot.updateMatrixWorld(true);
+          this._v1.copy(vh.rig.driverSeatLocal);
+          vh.rig.bodyPivot.localToWorld(this._v1);
+          rp.x = this._v1.x;
+          rp.y = this._v1.y;
+          rp.z = this._v1.z;
+          rp.rig.root.visible = true;
+          rp.rig.root.position.copy(this._v1);
+          vh.rig.bodyPivot.getWorldQuaternion(rp.rig.root.quaternion);
+          rp.rig.root.scale.setScalar(vh.rig.driverScale);
+          rp.rig.weaponPivot.visible = false;
+          rp.rig.headHit.position.set(0, 1.32, 0.04);
+          rp.rig.torsoHit.position.set(0, 0.88, 0.02);
+          rp.rig.badgeSprite.position.set(0, 2.15 / vh.rig.driverScale, 0);
+          rp.footstepDistAccum = 0;
+
+          const drivePose = computeHumanoidPose({
+            time: this.totalTime,
+            stridePhase: 0,
+            moveSpeed: 0,
+            pitch: 0,
+            crouching: false,
+            sliding: false,
+            sprinting: false,
+            superSprinting: false,
+            ads: false,
+            firing: false,
+            reloadProgress: 0,
+            recoilKick: 0,
+            driving: true,
+            steerAngle: vh.steerAngle,
+            idleSeed: rp.idleSeed,
+          });
+          this.applyHumanoidPose(
+            rp.rig.torsoGroup,
+            rp.rig.headGroup,
+            rp.rig.leftHip,
+            rp.rig.rightHip,
+            rp.rig.leftKnee,
+            rp.rig.rightKnee,
+            rp.rig.leftAnkle,
+            rp.rig.rightAnkle,
+            rp.rig.rightShoulder,
+            rp.rig.rightElbow,
+            rp.rig.leftShoulder,
+            rp.rig.leftElbow,
+            rp.rig.weaponPivot,
+            drivePose,
+            dt,
+            18
+          );
+          continue;
+        }
       }
 
+      // Restore standing defaults when on foot and sync leaning head/torso hitboxes
+      rp.lean = expDamp(rp.lean, rp.targetLean, 14, dt);
+      rp.rig.root.scale.setScalar(1);
+      rp.rig.root.quaternion.setFromAxisAngle(this._upAxis, rp.yaw);
+      rp.rig.weaponPivot.visible = true;
+      rp.rig.headHit.position.set(rp.lean * 0.34, 1.72 - Math.abs(rp.lean) * 0.06, -0.02);
+      rp.rig.torsoHit.position.set(rp.lean * 0.14, 1.24 - Math.abs(rp.lean) * 0.03, 0);
+      rp.rig.badgeSprite.position.set(rp.lean * 0.24, 2.38, 0);
       rp.rig.root.visible = true;
       const dxStep = rp.x - prevX;
       const dzStep = rp.z - prevZ;
@@ -2365,6 +2444,7 @@ export class FpsEngine {
         recoilKick: rp.recoilKick,
         weaponKind: this.mapWeaponToAnimKind(rp.weaponId),
         idleSeed: rp.idleSeed,
+        lean: rp.lean,
       });
 
       this.applyHumanoidPose(
@@ -2647,7 +2727,6 @@ export class FpsEngine {
   toggleCameraMode() {
     if (this.phase !== 'playing') return;
     // Driving is strictly First-Person cockpit view!
-    if (this.activeVehicle) return;
     this.cameraMode = this.cameraMode === 'first' ? 'third' : 'first';
     if (this.cameraMode === 'first') this.inspectFront = false;
     this.ads = false;
@@ -2658,12 +2737,28 @@ export class FpsEngine {
     this.emitHud(true);
   }
 
+  private restoreOperatorRigDefaults() {
+    if (!this.operatorRig) return;
+    this.operatorRig.root.scale.setScalar(1);
+    this.operatorRig.root.quaternion.setFromAxisAngle(this._upAxis, this.playerYaw);
+    this.operatorRig.weaponPivot.visible = true;
+  }
+
   private applyPerspectiveVisibility() {
     const inCar = this.activeVehicle !== null;
-    const isThird = this.cameraMode === 'third' && !inCar;
+    const isThird = this.cameraMode === 'third';
     this.weaponAnchor.visible = !inCar && !isThird;
     this.legsRig.root.visible = !inCar && !isThird;
-    this.operatorRig.root.visible = !inCar && isThird;
+    this.operatorRig.root.visible = isThird;
+    if (!inCar) {
+      this.restoreOperatorRigDefaults();
+    } else if (isThird) {
+      this.operatorRig.weaponPivot.visible = false;
+    }
+    for (const vh of this.vehicles) {
+      const show1PArms = vh === this.activeVehicle && !isThird;
+      vh.rig.setDriverArmsVisible(show1PArms, vh.steerAngle);
+    }
   }
 
   private applyRemoteVehicleState(vs: MultiplayerVehicleState, snap = false) {
@@ -2685,8 +2780,11 @@ export class FpsEngine {
       this.playerX = res.x;
       this.playerZ = res.z;
       this.playerY = groundHeightAt(res.x, res.z);
+      this.activeVehicle.rig.setDriverArmsVisible(false, this.activeVehicle.steerAngle);
       this.activeVehicle = null;
+      this.restoreOperatorRigDefaults();
       this.cameraMode = this.savedCameraModeBeforeCar;
+      this.inspectFront = false;
       this.applyPerspectiveVisibility();
       this.audio.updateCarEngine(0, false);
       this.emitHud(true);
@@ -2706,6 +2804,10 @@ export class FpsEngine {
   private updateRemoteVehicles(dt: number) {
     for (const vh of this.vehicles) {
       if (this.activeVehicle === vh) continue;
+      // Never show 1P steering hands on empty or remote-driven cars
+      if (vh.rig.driverHandsGroup.visible) {
+        vh.rig.setDriverArmsVisible(false, vh.steerAngle);
+      }
       const distDelta = Math.hypot(vh.targetX - vh.x, vh.targetZ - vh.z);
       const yawDelta = Math.abs(Math.atan2(Math.sin(vh.targetYaw - vh.yaw), Math.cos(vh.targetYaw - vh.yaw)));
       if (distDelta < 0.002 && yawDelta < 0.002 && Math.abs(vh.targetSpeed) < 0.05 && Math.abs(vh.speed) < 0.05) {
@@ -2761,8 +2863,11 @@ export class FpsEngine {
       this.playerYaw = v.yaw;
       this.playerPitch = 0;
       v.driverId = null;
+      v.rig.setDriverArmsVisible(false, v.steerAngle);
       this.activeVehicle = null;
+      this.restoreOperatorRigDefaults();
       this.cameraMode = this.savedCameraModeBeforeCar;
+      this.inspectFront = false;
       this.applyPerspectiveVisibility();
       this.audio.updateCarEngine(0, false);
       this.audio.playCarDoor();
@@ -2818,6 +2923,8 @@ export class FpsEngine {
         );
       }
       this.ads = false;
+      this.leanTarget = 0;
+      this.leanAmount = 0;
       this.isSliding = false;
       this.reloadTimer = 0;
       this.applyPerspectiveVisibility();
@@ -3338,6 +3445,8 @@ export class FpsEngine {
         if (this.multiplayerModeKind === 'ctf' && this.localPlayerTeam && rp.team === this.localPlayerTeam) continue;
         for (let j = 0; j < rp.rig.hitMeshes.length; j++) {
           const hm = rp.rig.hitMeshes[j];
+          // Skip lower legs hitbox when player is seated inside car body
+          if (rp.vehicleId && hm.mesh === rp.rig.legsHit) continue;
           this._raycastTargets.push(hm.mesh);
           this._remoteHitMap.set(hm.mesh, { playerId: rp.id, isHead: hm.isHead });
         }
@@ -3395,8 +3504,29 @@ export class FpsEngine {
 
       const hits = this._raycaster.intersectObjects(this._raycastTargets, false);
       const hit = hits.length > 0 ? hits[0] : null;
-      if (vehHitDist < Infinity && (!hit || vehHitDist < hit.distance)) {
-        this._v2.copy(this._raycaster.ray.origin).addScaledVector(this._raycaster.ray.direction, vehHitDist);
+      const remotePreInfo = hit ? this._remoteHitMap.get(hit.object) : undefined;
+      const remotePrePlayer = remotePreInfo ? this.remotePlayers.get(remotePreInfo.playerId) : undefined;
+      const hitSeatedDriverVehicleId = remotePrePlayer?.vehicleId ?? null;
+
+      // Re-check vehicle OBB occlusion, allowing shots through a seated driver's OWN car glass
+      let blockingVehDist = vehHitDist;
+      if (hitSeatedDriverVehicleId) {
+        blockingVehDist = Infinity;
+        for (let vi = 0; vi < this._vehicleObstacles.length; vi++) {
+          const vObs = this._vehicleObstacles[vi];
+          if (vObs.id === hitSeatedDriverVehicleId) continue;
+          const d = rayIntersectVehicleOBB(
+            this._raycaster.ray.origin,
+            this._raycaster.ray.direction,
+            vObs,
+            spec.range
+          );
+          if (d !== null && d < blockingVehDist) blockingVehDist = d;
+        }
+      }
+
+      if (blockingVehDist < Infinity && (!hit || blockingVehDist < hit.distance)) {
+        this._v2.copy(this._raycaster.ray.origin).addScaledVector(this._raycaster.ray.direction, blockingVehDist);
         lastEnd = { x: this._v2.x, y: this._v2.y, z: this._v2.z };
         this.spawnTracer(muzzleWorld, this._v2, 0xffd782, 0.065);
         this.spawnParticles(this._v2.x, this._v2.y, this._v2.z, 5, 4.4, 0xffd170, 0.055, 0.25, 11);
@@ -3642,8 +3772,9 @@ export class FpsEngine {
     v.rig.group.position.set(v.x, groundHeightAt(v.x, v.z), v.z);
     v.rig.group.rotation.y = v.yaw;
     v.rig.bodyPivot.rotation.set(v.suspPitch, 0, v.suspRoll);
-    // Smooth steering wheel + attached gloved driver hands rotation!
+    // Smooth steering wheel + animated 1P sleeves (ONLY in first-person cockpit view!)
     v.rig.steeringWheel.rotation.z = v.steerAngle * 2.15;
+    v.rig.setDriverArmsVisible(this.cameraMode === 'first', v.steerAngle);
     for (let i = 0; i < v.rig.wheels.length; i++) {
       const w = v.rig.wheels[i];
       w.rotation.x = -v.wheelSpin;
@@ -3696,24 +3827,90 @@ export class FpsEngine {
     this.playerYaw = v.yaw;
     this.audio.updateCarEngine(Math.abs(v.speed), true);
 
-    // Strictly First-Person Cockpit Camera!
-    const eyeWorld = this._v3.copy(v.rig.driverEyeLocal);
-    v.rig.bodyPivot.localToWorld(eyeWorld);
-    const vib = Math.abs(v.speed) * 0.00055 * Math.sin(this.totalTime * 42);
-    this.camera.position.set(eyeWorld.x, eyeWorld.y + vib, eyeWorld.z);
-    const targetFov = 70 + Math.min(10, Math.abs(v.speed) * 0.42);
-    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
-      this.camera.fov = damp(this.camera.fov, targetFov, 8, dt);
-      this.camera.updateProjectionMatrix();
-    }
     const shake = this.trauma * this.trauma;
-    this._euler.set(
-      THREE.MathUtils.clamp(this.playerPitch * 0.32 + v.suspPitch * 0.65, -0.45, 0.35),
-      v.yaw + v.steerAngle * 0.14,
-      v.suspRoll * 0.45 + Math.sin(this.totalTime * 51) * 0.02 * shake,
-      'YXZ'
-    );
-    this.camera.quaternion.setFromEuler(this._euler);
+    if (this.cameraMode === 'third') {
+      // Seat local operator cleanly inside car cabin so YOU are visible driving with animated arms!
+      v.rig.bodyPivot.updateMatrixWorld(true);
+      this._v1.copy(v.rig.driverSeatLocal);
+      v.rig.bodyPivot.localToWorld(this._v1);
+      this.operatorRig.root.visible = true;
+      this.operatorRig.root.position.copy(this._v1);
+      v.rig.bodyPivot.getWorldQuaternion(this.operatorRig.root.quaternion);
+      this.operatorRig.root.scale.setScalar(v.rig.driverScale);
+      this.operatorRig.weaponPivot.visible = false;
+      const drivePose = computeHumanoidPose({
+        time: this.totalTime,
+        stridePhase: 0,
+        moveSpeed: 0,
+        pitch: 0,
+        crouching: false,
+        sliding: false,
+        sprinting: false,
+        superSprinting: false,
+        ads: false,
+        firing: false,
+        reloadProgress: 0,
+        recoilKick: 0,
+        driving: true,
+        steerAngle: v.steerAngle,
+        idleSeed: 0.4,
+      });
+      this.applyHumanoidPose(
+        this.operatorRig.torsoGroup,
+        this.operatorRig.headGroup,
+        this.operatorRig.leftHip,
+        this.operatorRig.rightHip,
+        this.operatorRig.leftKnee,
+        this.operatorRig.rightKnee,
+        this.operatorRig.leftAnkle,
+        this.operatorRig.rightAnkle,
+        this.operatorRig.rightShoulder,
+        this.operatorRig.rightElbow,
+        this.operatorRig.leftShoulder,
+        this.operatorRig.leftElbow,
+        this.operatorRig.weaponPivot,
+        drivePose,
+        dt,
+        18
+      );
+
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      const pivotY = groundHeightAt(v.x, v.z) + (v.def.kind === 'suv' ? 1.48 : 1.28);
+      // KeyB lets player inspect straight through the windshield at their own seated driver!
+      const idealX = this.inspectFront ? v.x - sinY * 2.55 - cosY * 0.62 : v.x + sinY * 5.8 + cosY * 0.25;
+      const idealY = this.inspectFront ? pivotY + 0.24 : pivotY + 1.55;
+      const idealZ = this.inspectFront ? v.z - cosY * 2.55 + sinY * 0.62 : v.z + cosY * 5.8 - sinY * 0.25;
+      this.camera.position.set(idealX, idealY, idealZ);
+      this.camera.lookAt(
+        this.inspectFront ? v.x - cosY * 0.34 : v.x - sinY * 2.0,
+        this.inspectFront ? pivotY - 0.14 : pivotY + 0.08,
+        this.inspectFront ? v.z + sinY * 0.34 : v.z - cosY * 2.0
+      );
+      const targetFov = 70 + Math.min(8, Math.abs(v.speed) * 0.32);
+      if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+        this.camera.fov = damp(this.camera.fov, targetFov, 8, dt);
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      // Strictly First-Person Cockpit Camera!
+      const eyeWorld = this._v3.copy(v.rig.driverEyeLocal);
+      v.rig.bodyPivot.localToWorld(eyeWorld);
+      const vib = Math.abs(v.speed) * 0.00055 * Math.sin(this.totalTime * 42);
+      this.camera.position.set(eyeWorld.x, eyeWorld.y + vib, eyeWorld.z);
+      const targetFov = 70 + Math.min(10, Math.abs(v.speed) * 0.42);
+      if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+        this.camera.fov = damp(this.camera.fov, targetFov, 8, dt);
+        this.camera.updateProjectionMatrix();
+      }
+      this._euler.set(
+        THREE.MathUtils.clamp(this.playerPitch * 0.32 + v.suspPitch * 0.65, -0.45, 0.35),
+        v.yaw + v.steerAngle * 0.14,
+        v.suspRoll * 0.45 + Math.sin(this.totalTime * 51) * 0.02 * shake,
+        'YXZ'
+      );
+      this.camera.quaternion.setFromEuler(this._euler);
+    }
   }
 
   private updatePlayer(dt: number) {
@@ -3953,11 +4150,30 @@ export class FpsEngine {
       }
     }
 
-    // Smooth eye height, slide roll, FOV, and camera recoil
+    // Smooth eye height, tactical Q/E corner-peeking lean with wall-clip raycast, FOV, and camera recoil
     const targetEye = this.isSliding ? SLIDE_EYE_HEIGHT : this.crouching ? PLAYER_CROUCH_HEIGHT : PLAYER_EYE_HEIGHT;
     this.eyeHeight = damp(this.eyeHeight, targetEye, 15, dt);
-    const targetRoll = this.isSliding ? -0.078 : strafe * -0.012;
-    this.cameraRoll = damp(this.cameraRoll, targetRoll, 11, dt);
+    if (this.superSprinting || this.sprinting || this.isSliding) {
+      this.leanTarget = 0;
+    }
+    let safeLeanTarget = this.leanTarget;
+    if (Math.abs(safeLeanTarget) > 0.01) {
+      const leanMaxDist = 0.40;
+      const rightX = Math.cos(this.playerYaw);
+      const rightZ = -Math.sin(this.playerYaw);
+      this._v1.set(this.playerX, this.playerY + this.eyeHeight, this.playerZ);
+      this._v2.set(rightX * Math.sign(safeLeanTarget), 0, rightZ * Math.sign(safeLeanTarget));
+      this._raycaster.set(this._v1, this._v2);
+      this._raycaster.far = leanMaxDist + 0.16;
+      const leanHits = this._raycaster.intersectObjects(this.worldHitMeshes, false);
+      if (leanHits.length > 0) {
+        const clamped = Math.max(0, leanHits[0].distance - 0.16);
+        safeLeanTarget = Math.sign(safeLeanTarget) * Math.min(1, clamped / leanMaxDist);
+      }
+    }
+    this.leanAmount = damp(this.leanAmount, safeLeanTarget, 14, dt);
+    const targetRoll = this.isSliding ? -0.078 : strafe * -0.012 - this.leanAmount * 0.225;
+    this.cameraRoll = damp(this.cameraRoll, targetRoll, 13, dt);
 
     const spec = WEAPONS[this.weaponId];
     const targetFov = this.ads ? spec.adsFov : this.isSliding ? 79 : this.superSprinting ? 82 : this.sprinting ? 75 : 68;
@@ -4048,6 +4264,7 @@ export class FpsEngine {
         recoilKick: this.playerAnimRecoil,
         weaponKind: this.mapWeaponToAnimKind(this.weaponId),
         idleSeed: 0.4,
+        lean: this.leanAmount,
       });
       this.applyHumanoidPose(
         this.operatorRig.torsoGroup,
@@ -4069,7 +4286,14 @@ export class FpsEngine {
       );
       this.weaponAnchor.visible = false;
     } else {
-      this.camera.position.set(this.playerX, this.playerY + this.eyeHeight + bobY - this.landDip, this.playerZ);
+      const leanRightX = Math.cos(this.playerYaw) * this.leanAmount * 0.38;
+      const leanRightZ = -Math.sin(this.playerYaw) * this.leanAmount * 0.38;
+      const leanDropY = Math.abs(this.leanAmount) * 0.055;
+      this.camera.position.set(
+        this.playerX + leanRightX,
+        this.playerY + this.eyeHeight + bobY - this.landDip - leanDropY,
+        this.playerZ + leanRightZ
+      );
       this._euler.set(
         THREE.MathUtils.clamp(this.playerPitch + this.recoilClimb + shakeP, -1.46, 1.46),
         this.playerYaw + shakeY,
@@ -4172,7 +4396,7 @@ export class FpsEngine {
       : (isLauncher ? -0.44 : -0.50) + normalSprint * (isLauncher ? 0.09 : 0.11) + tac * 0.10;
     const motionFactor = this.ads ? 0.22 : 1.0;
 
-    this.weaponAnchor.position.x = damp(this.weaponAnchor.position.x, vmTargetX + (bobX * 0.8 + this.swayX) * motionFactor + runSway * 0.45, 17, dt);
+    this.weaponAnchor.position.x = damp(this.weaponAnchor.position.x, vmTargetX + this.leanAmount * 0.028 + (bobX * 0.8 + this.swayX) * motionFactor + runSway * 0.45, 17, dt);
     this.weaponAnchor.position.y = damp(
       this.weaponAnchor.position.y,
       vmTargetY + (bobY * 0.75 + this.swayY) * motionFactor + runPump * 0.55 - reloadDrop - equipDrop - this.landDip * 0.45,
@@ -4190,7 +4414,7 @@ export class FpsEngine {
       reloadPitch -
       equipDrop * 1.1;
     const targetRotY = (this.ads ? 0 : isLauncher ? 0.26 : 0.065) + normalSprint * 0.62 + tac * 0.04;
-    const targetRotZ = (isLauncher && !this.ads ? -0.05 : 0) + reloadRoll + (this.isSliding ? 0.42 : normalSprint * 0.26 + tac * 0.12 + runSway);
+    const targetRotZ = (isLauncher && !this.ads ? -0.05 : 0) + reloadRoll - this.leanAmount * 0.18 + (this.isSliding ? 0.42 : normalSprint * 0.26 + tac * 0.12 + runSway);
     this.weaponAnchor.rotation.x = damp(this.weaponAnchor.rotation.x, targetRotX, 16, dt);
     this.weaponAnchor.rotation.y = damp(this.weaponAnchor.rotation.y, targetRotY, 15, dt);
     this.weaponAnchor.rotation.z = damp(this.weaponAnchor.rotation.z, targetRotZ, 15, dt);
@@ -4935,6 +5159,7 @@ export class FpsEngine {
               superSprinting: this.superSprinting,
               ads: this.ads,
               reloading: this.reloadTimer > 0,
+              lean: Number(this.leanAmount.toFixed(2)),
               weaponId: this.weaponId,
             });
           } else {
@@ -5135,7 +5360,7 @@ export class FpsEngine {
       sprinting: this.sprinting,
       superSprinting: this.superSprinting,
       ads: this.ads,
-      cameraMode: this.activeVehicle ? 'first' : this.cameraMode,
+      cameraMode: this.cameraMode,
       inVehicle: this.activeVehicle !== null,
       vehicleName: this.activeVehicle ? this.activeVehicle.def.name : '',
       vehicleSpeedKmh: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0,
@@ -5233,9 +5458,16 @@ export class FpsEngine {
     }
     if (e.code === 'Space') this.jumpBufferTimer = 0.12;
     else if (e.code === 'KeyR') this.tryReload();
-    else if (e.code === 'KeyE') this.handleInteractKey();
+    else if (e.code === 'KeyE') {
+      if (this.activeVehicle || this.nearbyVehicle || this.nearbyWeaponPickup) {
+        this.handleInteractKey();
+      } else {
+        this.leanTarget = this.leanTarget === 1 ? 0 : 1;
+        this.audio.playClick(0.05, this.leanTarget === 1 ? 740 : 580);
+      }
+    }
     else if (e.code === 'KeyV') this.toggleCameraMode();
-    else if (e.code === 'KeyB' && this.cameraMode === 'third' && !this.activeVehicle) {
+    else if (e.code === 'KeyB' && this.cameraMode === 'third') {
       this.inspectFront = !this.inspectFront;
       this.updatePlayer(0.001);
       if (!this.contextLost) this.renderer.render(this.scene, this.camera);
@@ -5246,7 +5478,10 @@ export class FpsEngine {
     else if (e.code === 'Digit3') this.switchWeapon('sniper');
     else if (e.code === 'Digit4') this.switchWeapon('smg');
     else if (e.code === 'Digit5') this.switchWeapon('launcher');
-    else if (e.code === 'KeyQ' && !this.activeVehicle) { this.ads = !this.ads; if (this.ads) this.superSprintLatch = false; this.emitHud(true); }
+    else if (e.code === 'KeyQ' && !this.activeVehicle) {
+      this.leanTarget = this.leanTarget === -1 ? 0 : -1;
+      this.audio.playClick(0.05, this.leanTarget === -1 ? 700 : 560);
+    }
     else if (e.code === 'KeyF' && !this.activeVehicle) this.mouseFireJustPressed = true;
   };
 

@@ -1,5 +1,5 @@
 import type { AABB, LoadoutConfig, Vec3, WaveConfig } from './types';
-import { OPERATOR_CLASSES, PLAYABLE_RADIUS, TOTAL_WAVES } from './worldData';
+import { OPERATOR_CLASSES, PLAYABLE_RADIUS, TOTAL_WAVES } from './worldData.js';
 
 /**
  * Deterministic terrain elevation. Flat (0) inside the expanded base & perimeter

@@ -296,6 +296,7 @@ export class MultiplayerClient {
       superSprinting: boolean;
       ads?: boolean;
       reloading?: boolean;
+      lean?: number;
       weaponId: WeaponId;
     },
     force = false

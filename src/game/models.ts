@@ -4113,6 +4113,9 @@ export function buildPlayerOperatorRig(tex: TextureBundle, cls: OperatorClassDef
 
 export interface RemotePlayerRig extends PlayerOperatorRig {
   bodyPivot: THREE.Group;
+  headHit: THREE.Mesh;
+  torsoHit: THREE.Mesh;
+  legsHit: THREE.Mesh;
   hitMeshes: { mesh: THREE.Object3D; isHead: boolean }[];
   flashMaterials: THREE.MeshStandardMaterial[];
   badgeSprite: THREE.Sprite;
@@ -4235,6 +4238,9 @@ export function buildRemotePlayerRig(
     setWeaponVariant: rig.setWeaponVariant,
     carriedFlagGroup: rig.carriedFlagGroup,
     carriedFlagMat: rig.carriedFlagMat,
+    headHit,
+    torsoHit,
+    legsHit,
     hitMeshes,
     flashMaterials: [rig.armorMat, rig.suitMat, rig.accentMat],
     badgeSprite,
@@ -4305,6 +4311,10 @@ export interface CivilianVehicleRig {
   headlightMats: THREE.MeshBasicMaterial[];
   taillightMats: THREE.MeshBasicMaterial[];
   driverEyeLocal: THREE.Vector3;
+  driverSeatLocal: THREE.Vector3;
+  driverScale: number;
+  driverHandsGroup: THREE.Group;
+  setDriverArmsVisible: (visible: boolean, steerAngle: number) => void;
 }
 
 /**
@@ -4340,12 +4350,12 @@ export function buildCivilianVehicle(
   const leatherMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.58, metalness: 0.08 });
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x141618, roughness: 0.94, metalness: 0.04 });
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x1c2b38,
-    roughness: 0.06,
-    metalness: 0.22,
+    color: 0x223646,
+    roughness: 0.08,
+    metalness: 0.16,
     clearcoat: 1.0,
     transparent: true,
-    opacity: 0.46,
+    opacity: 0.22,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -4557,7 +4567,16 @@ export function buildCivilianVehicle(
     steeringWheel.add(spoke);
   }
 
-  // Articulated tactical fingerless gloved driver hands with 5 realistic fingers gripping the steering wheel!
+  // Articulated tactical fingerless gloved driver hands + dynamic shoulder-anchored sleeves!
+  // STRICTLY hidden (visible = false) whenever there is no active 1st-person driver in this car!
+  const wheelHandsGroup = new THREE.Group();
+  wheelHandsGroup.visible = false;
+  steeringWheel.add(wheelHandsGroup);
+
+  const driverHandsGroup = new THREE.Group();
+  driverHandsGroup.visible = false;
+  bodyPivot.add(driverHandsGroup);
+
   const sleeveMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: tex.camoMap,
@@ -4568,9 +4587,15 @@ export function buildCivilianVehicle(
   const gloveMat = new THREE.MeshStandardMaterial({ color: 0x1c1f21, roughness: 0.68, metalness: 0.15 });
   const driverSkinMat = new THREE.MeshStandardMaterial({ color: 0xc89b7e, roughness: 0.66 });
   const driverNailMat = new THREE.MeshStandardMaterial({ color: 0xe6cbb8, roughness: 0.34 });
+
+  const wristMarkers: THREE.Object3D[] = [];
+  const armAnchors: THREE.Vector3[] = [];
+  const armMeshes: THREE.Mesh[] = [];
+  const sleeveGeo = new THREE.CylinderGeometry(0.036, 0.048, 1.0, 12);
+
   for (const s of [-1, 1]) {
     const hand = new THREE.Group();
-    hand.position.set(s * 0.172, 0.02, 0.02);
+    hand.position.set(s * 0.172, 0.014, 0.018);
     hand.rotation.set(0.18, 0, s === 1 ? -1.4 : 1.4);
     const palm = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.034, 0.068), gloveMat);
     hand.add(palm);
@@ -4583,14 +4608,42 @@ export function buildCivilianVehicle(
     thumb.position.set(s * -0.034, -0.002, 0.002);
     thumb.rotation.y = s * 0.55;
     hand.add(thumb);
-    steeringWheel.add(hand);
+    wheelHandsGroup.add(hand);
 
-    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, 0.34, 12), sleeveMat);
-    arm.rotation.x = Math.PI / 2;
-    arm.rotation.z = s * 0.28;
-    arm.position.set(s * 0.23, -0.02, 0.19);
-    steeringWheel.add(arm);
+    // Local wrist socket mounted on rim for dynamic forearm tracking
+    const wrist = new THREE.Object3D();
+    wrist.position.set(s * 0.175, 0.0, 0.042);
+    steeringWheel.add(wrist);
+    wristMarkers.push(wrist);
+
+    // Fixed driver shoulder/elbow origin behind the steering wheel in bodyPivot space
+    armAnchors.push(new THREE.Vector3(-0.38 + s * 0.27, hoodY - 0.1, 0.24));
+
+    const arm = new THREE.Mesh(sleeveGeo, sleeveMat);
+    driverHandsGroup.add(arm);
+    armMeshes.push(arm);
   }
+
+  const _armUp = new THREE.Vector3(0, 1, 0);
+  const _armEnd = new THREE.Vector3();
+  const _armDir = new THREE.Vector3();
+  const setDriverArmsVisible = (visible: boolean, steerAngle: number) => {
+    wheelHandsGroup.visible = visible;
+    driverHandsGroup.visible = visible;
+    if (!visible) return;
+    steeringWheel.rotation.z = steerAngle * 2.15;
+    steeringWheel.updateMatrix();
+    for (let i = 0; i < 2; i++) {
+      _armEnd.copy(wristMarkers[i].position).applyMatrix4(steeringWheel.matrix);
+      const start = armAnchors[i];
+      _armDir.subVectors(_armEnd, start);
+      const len = Math.max(0.08, _armDir.length());
+      armMeshes[i].position.addVectors(start, _armEnd).multiplyScalar(0.5);
+      armMeshes[i].scale.set(1, len, 1);
+      _armDir.multiplyScalar(1 / len);
+      armMeshes[i].quaternion.setFromUnitVectors(_armUp, _armDir);
+    }
+  };
 
   // Russian license plates front & rear
   const plateMat = new THREE.MeshBasicMaterial({ map: tex.licensePlateMap });
@@ -4652,6 +4705,10 @@ export function buildCivilianVehicle(
     headlightMats,
     taillightMats,
     driverEyeLocal: new THREE.Vector3(-0.38, isSuv ? 1.44 : 1.24, 0.14),
+    driverSeatLocal: new THREE.Vector3(-0.38, isSuv ? 0.34 : 0.36, 0.22),
+    driverScale: isSuv ? 0.91 : 0.77,
+    driverHandsGroup,
+    setDriverArmsVisible,
   };
 }
 
