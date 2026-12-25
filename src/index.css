@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #1b2024;
+    color: #ebe6dc;
+    font-family: 'DIN Alternate', 'Barlow Condensed', 'Oswald', 'Roboto Condensed', 'Arial Narrow', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.hud-num {
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.72), 0 0 1px rgba(0, 0, 0, 0.9);
+}
+
+.hud-label {
+  letter-spacing: 0.14em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+@keyframes hitmarker-fade {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.18);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.92);
+  }
+}
+
+.hitmarker-active {
+  animation: hitmarker-fade 180ms ease-out forwards;
+}
+
+@keyframes damage-flash {
+  0% {
+    opacity: 0.52;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.damage-flash-active {
+  animation: damage-flash 260ms ease-out forwards;
+}

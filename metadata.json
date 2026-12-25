@@ -1,0 +1,6 @@
+{
+  "name": "Сектор «Заря»",
+  "description": "Реалистичный 3D-шутер от первого лица на заброшенной радиолокационной базе среди лесистых гор.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

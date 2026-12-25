@@ -1,0 +1,192 @@
+import type { HudSnapshot } from '../game/types';
+import { MAP_COLLIDERS } from '../game/worldData';
+
+interface MinimapProps {
+  hud: HudSnapshot;
+}
+
+const SIZE = 128;
+const VIEW_RANGE = 62; // meters radius shown on expanded sector minimap
+
+export function Minimap({ hud }: MinimapProps) {
+  const half = SIZE / 2;
+  const scale = half / VIEW_RANGE;
+
+  const toMap = (wx: number, wz: number) => {
+    const dx = wx - hud.playerX;
+    const dz = wz - hud.playerZ;
+    // Rotate so camera forward (-Z at yaw=0) points straight UP on minimap
+    const cos = Math.cos(hud.playerYaw);
+    const sin = Math.sin(hud.playerYaw);
+    const rx = dx * cos - dz * sin;
+    const ry = dx * sin + dz * cos;
+    return { x: half + rx * scale, y: half + ry * scale };
+  };
+
+  return (
+    <div
+      className="relative overflow-hidden border border-[#d6c9aa]/35"
+      style={{
+        width: SIZE,
+        height: SIZE,
+        backgroundColor: 'rgba(18, 22, 23, 0.8)',
+        borderRadius: '4px',
+        boxShadow: '0 4px 16px rgba(0,0,0,0.45)',
+      }}
+      aria-label="Тактический радар"
+    >
+      <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} className="block">
+        <defs>
+          <clipPath id="minimap-clip">
+            <rect x="0" y="0" width={SIZE} height={SIZE} />
+          </clipPath>
+        </defs>
+
+        {/* Subtle range rings */}
+        <circle cx={half} cy={half} r={half * 0.45} fill="none" stroke="rgba(214,201,170,0.12)" strokeWidth="1" />
+        <circle cx={half} cy={half} r={half * 0.88} fill="none" stroke="rgba(214,201,170,0.12)" strokeWidth="1" />
+        <line x1={half} y1="0" x2={half} y2={SIZE} stroke="rgba(214,201,170,0.08)" strokeWidth="1" />
+        <line x1="0" y1={half} x2={SIZE} y2={half} stroke="rgba(214,201,170,0.08)" strokeWidth="1" />
+
+        <g clipPath="url(#minimap-clip)">
+          {/* Real level geometry projected relative to player */}
+          {MAP_COLLIDERS.map((c) => {
+            if (c.kind === 'rock') return null;
+            const p1 = toMap(c.minX, c.minZ);
+            const p2 = toMap(c.maxX, c.minZ);
+            const p3 = toMap(c.maxX, c.maxZ);
+            const p4 = toMap(c.minX, c.maxZ);
+            const fill =
+              c.kind === 'tower'
+                ? '#c89138'
+                : c.kind === 'bunker'
+                ? '#7a7e7b'
+                : c.kind === 'tank'
+                ? '#a8aeb0'
+                : c.kind === 'solar'
+                ? '#36658c'
+                : c.kind === 'container'
+                ? '#5e6b62'
+                : 'rgba(180,174,158,0.5)';
+            return (
+              <polygon
+                key={c.id}
+                points={`${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y} ${p4.x},${p4.y}`}
+                fill={fill}
+              />
+            );
+          })}
+
+          {/* Pickups */}
+          {hud.pickupPositions.map((p, i) => {
+            const pt = toMap(p.x, p.z);
+            if (p.kind === 'weapon') {
+              return (
+                <polygon
+                  key={`pk-${i}`}
+                  points={`${pt.x},${pt.y - 4.2} ${pt.x + 4.2},${pt.y} ${pt.x},${pt.y + 4.2} ${pt.x - 4.2},${pt.y}`}
+                  fill="#44d7f5"
+                  stroke="#101417"
+                  strokeWidth="1"
+                />
+              );
+            }
+            return (
+              <rect
+                key={`pk-${i}`}
+                x={pt.x - 2.2}
+                y={pt.y - 2.2}
+                width="4.4"
+                height="4.4"
+                fill={p.kind === 'medkit' ? '#52d681' : '#e8b53a'}
+              />
+            );
+          })}
+
+          {/* Explosive barrels */}
+          {hud.barrelPositions.map((b, i) => {
+            const pt = toMap(b.x, b.z);
+            return <circle key={`br-${i}`} cx={pt.x} cy={pt.y} r="1.9" fill="#c94032" />;
+          })}
+
+          {/* Civilian vehicles */}
+          {hud.vehicleBlips.map((v, i) => {
+            const pt = toMap(v.x, v.z);
+            const relDeg = ((hud.playerYaw - v.yaw) * 180) / Math.PI;
+            return (
+              <g key={`vh-${i}`} transform={`translate(${pt.x}, ${pt.y}) rotate(${relDeg})`}>
+                <rect
+                  x={v.kind === 'suv' ? -3.0 : -2.5}
+                  y={v.kind === 'suv' ? -5.0 : -4.2}
+                  width={v.kind === 'suv' ? 6.0 : 5.0}
+                  height={v.kind === 'suv' ? 10.0 : 8.4}
+                  rx="1.2"
+                  fill={v.kind === 'suv' ? '#8ab2d6' : '#df7872'}
+                  stroke="#121618"
+                  strokeWidth="1"
+                />
+                <rect x="-1.8" y="-2.2" width="3.6" height="2.4" fill="#d9eefc" opacity="0.85" />
+              </g>
+            );
+          })}
+
+          {/* Allied squadmates */}
+          {hud.allyBlips.map((a, i) => {
+            const pt = toMap(a.x, a.z);
+            const col = i === 0 ? '#38e59b' : '#42cfff';
+            return (
+              <g key={`al-${i}`}>
+                <circle cx={pt.x} cy={pt.y} r="5.2" fill="rgba(0,0,0,0.68)" />
+                <polygon
+                  points={`${pt.x},${pt.y - 4.2} ${pt.x + 3.8},${pt.y + 3.4} ${pt.x - 3.8},${pt.y + 3.4}`}
+                  fill={col}
+                  stroke="#0c1312"
+                  strokeWidth="0.9"
+                />
+              </g>
+            );
+          })}
+
+          {/* Enemies */}
+          {hud.enemyBlips.map((e, i) => {
+            const pt = toMap(e.x, e.z);
+            const isBoss = e.archetype === 'boss_juggernaut' || e.archetype === 'boss_valkyrie';
+            if (isBoss) {
+              const color = e.archetype === 'boss_juggernaut' ? '#ffa61a' : '#ff3b52';
+              return (
+                <g key={`en-${i}`}>
+                  <circle cx={pt.x} cy={pt.y} r="7.4" fill="none" stroke={color} strokeWidth="1.2" strokeOpacity="0.85" />
+                  <circle cx={pt.x} cy={pt.y} r="5.2" fill={color} stroke="#101417" strokeWidth="1.2" />
+                </g>
+              );
+            }
+            const color = e.archetype === 'heavy' ? '#f0aa2c' : e.archetype === 'marksman' ? '#46d1f0' : '#ff4c3b';
+            const r = e.archetype === 'heavy' ? 4 : 3.2;
+            return (
+              <g key={`en-${i}`}>
+                <circle cx={pt.x} cy={pt.y} r={r + 1.2} fill="rgba(0,0,0,0.65)" />
+                <circle cx={pt.x} cy={pt.y} r={r} fill={color} />
+              </g>
+            );
+          })}
+        </g>
+
+        {/* Field-of-view cone */}
+        <polygon
+          points={`${half},${half} ${half - 24},${half - 44} ${half + 24},${half - 44}`}
+          fill="rgba(235, 224, 198, 0.08)"
+        />
+        {/* Player chevron */}
+        <polygon
+          points={`${half},${half - 6} ${half - 4.5},${half + 5} ${half},${half + 2.5} ${half + 4.5},${half + 5}`}
+          fill="#ebe4d4"
+          stroke="#15181a"
+          strokeWidth="1"
+        />
+      </svg>
+      <div className="pointer-events-none absolute top-1 left-1.5 text-[9px] font-bold tracking-[0.14em] text-[#d6c9aa]/80">
+        С
+      </div>
+    </div>
+  );
+}
