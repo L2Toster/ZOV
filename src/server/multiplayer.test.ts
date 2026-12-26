@@ -326,4 +326,43 @@ test('arena-rubezh defaults to 16-player domination with 12 vehicles, wide bound
   assert.ok(snap.domination.tickets.bravo < 500, 'Bravo tickets should bleed once Alpha holds more points');
 });
 
+test('multiplayer normalizes yaw to [-PI, PI] and snaps shooter yaw/pitch on shot', () => {
+  const mgr = new MultiplayerRoomManager();
+  mgr.joinRoom({ roomId: 'arena-2', playerId: 'p1', playerName: 'Стрелок' });
+  mgr.joinRoom({ roomId: 'arena-2', playerId: 'p2', playerName: 'Цель' });
 
+  // Unwrapped multi-spin yaw (e.g., 5 * PI) must normalize cleanly into [-PI, PI]
+  const up = mgr.updatePlayerState('arena-2', 'p1', {
+    x: 0,
+    y: 0,
+    z: 20,
+    yaw: Math.PI * 5 + 0.4,
+    pitch: 0.1,
+  }, 1000);
+  assert.ok(up);
+  assert.ok(up.player.yaw >= -Math.PI - 1e-6 && up.player.yaw <= Math.PI + 1e-6);
+
+  // Explicit shot yaw/pitch updates authoritative shooter facing so clients never render backwards shots
+  const shot = mgr.processShot(
+    'arena-2',
+    'p1',
+    {
+      weaponId: 'rifle',
+      muzzle: { x: 0, y: 1.5, z: 19 },
+      end: { x: 0, y: 1.5, z: -20 },
+      yaw: Math.PI * 4 - 0.25,
+      pitch: 0.18,
+      hits: [],
+    },
+    1500
+  );
+  assert.equal(shot.accepted, true);
+  assert.ok(typeof shot.yaw === 'number' && Math.abs(shot.yaw - -0.25) < 1e-5);
+  assert.ok(typeof shot.pitch === 'number' && Math.abs(shot.pitch - 0.18) < 1e-5);
+
+  const snap = mgr.getRoomSnapshot('arena-2');
+  const p1 = snap?.players.find((p) => p.id === 'p1');
+  assert.ok(p1);
+  assert.ok(Math.abs(p1.yaw - -0.25) < 1e-5);
+  assert.ok(Math.abs(p1.pitch - 0.18) < 1e-5);
+});

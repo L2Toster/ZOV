@@ -112,6 +112,8 @@ export interface ProcessShotInput {
   muzzle?: { x: number; y: number; z: number };
   end?: { x: number; y: number; z: number };
   velocity?: { x: number; y: number; z: number };
+  yaw?: number;
+  pitch?: number;
   hits?: ShotHitInput[];
 }
 
@@ -139,6 +141,8 @@ export interface ProcessShotResult {
   muzzle: { x: number; y: number; z: number };
   end: { x: number; y: number; z: number };
   velocity?: { x: number; y: number; z: number };
+  yaw?: number;
+  pitch?: number;
   events: DamageEvent[];
   releasedVehicles: ServerVehicleState[];
   ctfEvents: CtfEvent[];
@@ -1122,7 +1126,8 @@ export class MultiplayerRoomManager {
     player.x = Number(clamped.x.toFixed(3));
     player.y = Number(clampCoord(patch.y, player.y, -1, maxY).toFixed(3));
     player.z = Number(clamped.z.toFixed(3));
-    player.yaw = Number(clampCoord(patch.yaw, player.yaw, -100, 100).toFixed(4));
+    const rawYaw = typeof patch.yaw === 'number' && Number.isFinite(patch.yaw) ? patch.yaw : player.yaw;
+    player.yaw = Number(Math.atan2(Math.sin(rawYaw), Math.cos(rawYaw)).toFixed(4));
     player.pitch = Number(clampCoord(patch.pitch, player.pitch, -1.5, 1.5).toFixed(4));
     player.crouching = Boolean(patch.crouching);
     player.sliding = Boolean(patch.sliding);
@@ -1234,7 +1239,8 @@ export class MultiplayerRoomManager {
     vehicle.x = Number(clamped.x.toFixed(3));
     vehicle.z = Number(clamped.z.toFixed(3));
     const maxVehSpeed = room.mapId === 'rubezh' ? 22 : 17;
-    vehicle.yaw = Number(clampCoord(patch.yaw, vehicle.yaw, -100, 100).toFixed(4));
+    const rawVehYaw = typeof patch.yaw === 'number' && Number.isFinite(patch.yaw) ? patch.yaw : vehicle.yaw;
+    vehicle.yaw = Number(Math.atan2(Math.sin(rawVehYaw), Math.cos(rawVehYaw)).toFixed(4));
     vehicle.speed = Number(clampCoord(patch.speed, vehicle.speed, -12, maxVehSpeed).toFixed(2));
     vehicle.steerAngle = Number(clampCoord(patch.steerAngle, vehicle.steerAngle, -0.8, 0.8).toFixed(3));
 
@@ -1364,6 +1370,19 @@ export class MultiplayerRoomManager {
     room.lastShotAt.set(shooterId, nowMs);
     shooter.weaponId = weaponId;
 
+    // Derive exact shooter facing from payload yaw/pitch (or fallback from muzzle->end shot vector)
+    const dxShot = end.x - muzzle.x;
+    const dyShot = end.y - muzzle.y;
+    const dzShot = end.z - muzzle.z;
+    const horizShot = Math.hypot(dxShot, dzShot);
+    const derivedYaw = horizShot > 0.05 ? Math.atan2(-dxShot, -dzShot) : shooter.yaw;
+    const rawShotYaw = typeof input.yaw === 'number' && Number.isFinite(input.yaw) ? input.yaw : derivedYaw;
+    const shotYaw = Number(Math.atan2(Math.sin(rawShotYaw), Math.cos(rawShotYaw)).toFixed(4));
+    const derivedPitch = horizShot > 0.05 ? Math.atan2(dyShot, horizShot) : shooter.pitch;
+    const shotPitch = Number(clampCoord(input.pitch, derivedPitch, -1.46, 1.46).toFixed(4));
+    shooter.yaw = shotYaw;
+    shooter.pitch = shotPitch;
+
     const events: DamageEvent[] = [];
     const releasedVehicles: ServerVehicleState[] = [];
     const ctfEvents: CtfEvent[] = [];
@@ -1421,6 +1440,8 @@ export class MultiplayerRoomManager {
       muzzle,
       end,
       velocity,
+      yaw: shotYaw,
+      pitch: shotPitch,
       events,
       releasedVehicles,
       ctfEvents,

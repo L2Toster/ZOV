@@ -2282,7 +2282,7 @@ export class FpsEngine {
       onPlayerJoined: (p) => {
         if (!this.multiplayerMode || p.id === this.localPlayerId) return;
         this.upsertRemotePlayer(p, true);
-        const teamTag = this.multiplayerModeKind === 'ctf' ? ` [${TEAM_COLORS[p.team].name}]` : '';
+        const teamTag = this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination' ? ` [${TEAM_COLORS[p.team].name}]` : '';
         this.waveBannerText = `В БОЙ ВОШЁЛ: ${p.name}${teamTag}`;
         this.waveBannerTimer = 2.0;
         this.emitHud(true);
@@ -2306,6 +2306,7 @@ export class FpsEngine {
         if (!this.multiplayerMode || msg.shooterId === this.localPlayerId) return;
         if (!msg.muzzle || !msg.end) return;
         const start = this._v1.set(msg.muzzle.x, msg.muzzle.y, msg.muzzle.z);
+        const end = this._v2.set(msg.end.x, msg.end.y, msg.end.z);
         const shooter = this.remotePlayers.get(msg.shooterId);
         if (shooter) {
           if (shooter.weaponId !== msg.weaponId) {
@@ -2314,12 +2315,39 @@ export class FpsEngine {
           }
           shooter.recoilKick = Math.min(1.2, shooter.recoilKick + (msg.weaponId === 'sniper' || msg.weaponId === 'launcher' ? 1.15 : 0.92));
           shooter.fireStanceTimer = 0.85;
+          // 100% facing sync on shot: snap shooter yaw/pitch straight to the true firing direction
+          const sdx = end.x - shooter.x;
+          const sdy = end.y - (shooter.y + 1.48);
+          const sdz = end.z - shooter.z;
+          const shDist = Math.hypot(sdx, sdz);
+          const fallbackYaw = shDist > 0.05 ? Math.atan2(-sdx, -sdz) : shooter.yaw;
+          const rawYaw = typeof msg.yaw === 'number' && Number.isFinite(msg.yaw) ? msg.yaw : fallbackYaw;
+          const shotYaw = Math.atan2(Math.sin(rawYaw), Math.cos(rawYaw));
+          const shotPitch =
+            typeof msg.pitch === 'number' && Number.isFinite(msg.pitch)
+              ? THREE.MathUtils.clamp(msg.pitch, -1.42, 1.42)
+              : shDist > 0.05
+              ? THREE.MathUtils.clamp(Math.atan2(sdy, shDist), -1.42, 1.42)
+              : shooter.pitch;
+          shooter.yaw = shotYaw;
+          shooter.targetYaw = shotYaw;
+          shooter.pitch = shotPitch;
+          shooter.targetPitch = shotPitch;
           if (shooter.alive && !shooter.vehicleId && shooter.rig.root.visible) {
+            shooter.rig.root.quaternion.setFromAxisAngle(this._upAxis, shotYaw);
+            shooter.rig.torsoGroup.rotation.y = 0;
             shooter.rig.root.updateMatrixWorld(true);
-            shooter.rig.muzzleNode.getWorldPosition(start);
+            shooter.rig.muzzleNode.getWorldPosition(this._v3);
+            // Only anchor tracer to visual muzzle if muzzle is genuinely on the firing side (never through the back)
+            const fx = -Math.sin(shotYaw);
+            const fz = -Math.cos(shotYaw);
+            const shotDirLen = Math.max(0.001, Math.hypot(end.x - shooter.x, end.z - shooter.z));
+            const dot = ((end.x - shooter.x) * fx + (end.z - shooter.z) * fz) / shotDirLen;
+            if (dot > 0.35) {
+              start.copy(this._v3);
+            }
           }
         }
-        const end = this._v2.set(msg.end.x, msg.end.y, msg.end.z);
         if (msg.weaponId === 'launcher') {
           if (this.projectiles.length >= 16) {
             const oldest = this.projectiles.shift();
@@ -2447,7 +2475,7 @@ export class FpsEngine {
           rp.rig.root.visible = true;
           rp.rig.root.position.set(rp.x, rp.y, rp.z);
           rp.rig.root.rotation.y = rp.yaw;
-          const badgeAccent = this.multiplayerModeKind === 'ctf' ? TEAM_COLORS[rp.team].hex : OPERATOR_CLASSES[rp.classId].accent;
+          const badgeAccent = this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination' ? TEAM_COLORS[rp.team].hex : OPERATOR_CLASSES[rp.classId].accent;
           rp.rig.updateBadge(rp.name, rp.hp, rp.maxHp, badgeAccent);
         } else {
           this.upsertRemotePlayer(p, true);
@@ -2586,17 +2614,18 @@ export class FpsEngine {
     if (weaponChanged) {
       rp.rig.setWeaponVariant(p.weaponId);
     }
+    const normPktYaw = Math.atan2(Math.sin(p.yaw), Math.cos(p.yaw));
     rp.targetX = p.x;
     rp.targetY = p.y;
     rp.targetZ = p.z;
-    rp.targetYaw = p.yaw;
+    rp.targetYaw = normPktYaw;
     rp.targetPitch = p.pitch;
     rp.lastPacketAtMs = nowMs;
     if (snapImmediate || Math.hypot(dxPkt, dzPkt) > 4.0) {
       rp.x = p.x;
       rp.y = p.y;
       rp.z = p.z;
-      rp.yaw = p.yaw;
+      rp.yaw = normPktYaw;
       rp.pitch = p.pitch;
       rp.vx = 0;
       rp.vz = 0;
@@ -2621,7 +2650,7 @@ export class FpsEngine {
     rp.carryingFlag = carriedFlag;
     setOperatorCarriedFlag(rp.rig, carriedFlag);
     if (teamChanged) {
-      setOperatorTeamColor(rp.rig, this.multiplayerModeKind === 'ctf' ? p.team : null, cls.accent);
+      setOperatorTeamColor(rp.rig, this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination' ? p.team : null, cls.accent);
     }
     rp.rig.root.visible = p.alive;
     if (rp.lastBadgeHp !== p.hp || rp.lastBadgeName !== p.name || teamChanged) {
@@ -2690,7 +2719,7 @@ export class FpsEngine {
           mat.emissive.copy(this._whiteColor);
           mat.emissiveIntensity = 0.85;
         }
-        const badgeAccent = this.multiplayerModeKind === 'ctf' ? TEAM_COLORS[victim.team].hex : OPERATOR_CLASSES[victim.classId].accent;
+        const badgeAccent = this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination' ? TEAM_COLORS[victim.team].hex : OPERATOR_CLASSES[victim.classId].accent;
         victim.rig.updateBadge(victim.name, victim.hp, victim.maxHp, badgeAccent);
         if (killed) {
           victim.alive = false;
@@ -2811,8 +2840,12 @@ export class FpsEngine {
       rp.y = damp(rp.y, rp.targetY, 16, dt);
       rp.z = damp(rp.z, goalZ, 16, dt);
       const yawDiff = Math.atan2(Math.sin(rp.targetYaw - rp.yaw), Math.cos(rp.targetYaw - rp.yaw));
-      rp.yaw += yawDiff * (1 - Math.exp(-16 * dt));
-      rp.pitch = damp(rp.pitch, rp.targetPitch, 16, dt);
+      if (rp.fireStanceTimer > 0 && Math.abs(yawDiff) > 0.75) {
+        rp.yaw = rp.targetYaw;
+      } else {
+        rp.yaw += yawDiff * (1 - Math.exp(-32 * dt));
+      }
+      rp.pitch = damp(rp.pitch, rp.targetPitch, 28, dt);
       rp.recoilKick = expDamp(rp.recoilKick, 0, 14, dt);
       if (rp.fireStanceTimer > 0) rp.fireStanceTimer = Math.max(0, rp.fireStanceTimer - dt);
       if (rp.reloading) {
@@ -3181,6 +3214,10 @@ export class FpsEngine {
       vh.rig.group.rotation.y = vh.yaw;
       vh.rig.bodyPivot.rotation.set(0, 0, 0);
       vh.rig.steeringWheel.rotation.z = 0;
+      for (const w of vh.rig.wheels) {
+        w.rotation.order = 'YXZ';
+        w.rotation.set(0, 0, 0);
+      }
     }
     this.activeVehicle = null;
     this.nearbyVehicle = null;
@@ -3315,7 +3352,8 @@ export class FpsEngine {
       const accelG = (vh.speed - prevSpeed) / Math.max(dt, 0.008);
       vh.suspPitch = damp(vh.suspPitch, THREE.MathUtils.clamp(-accelG * 0.0042, -0.055, 0.055), 8, dt);
       vh.suspRoll = damp(vh.suspRoll, THREE.MathUtils.clamp(-vh.steerAngle * Math.abs(vh.speed) * 0.0065, -0.065, 0.065), 8, dt);
-      vh.wheelSpin += (vh.speed * dt) / 0.38;
+      const wheelR = vh.def.kind === 'truck' ? 0.52 : vh.def.kind === 'jeep' ? 0.46 : vh.def.kind === 'pickup' ? 0.42 : vh.def.kind === 'suv' ? 0.4 : 0.35;
+      vh.wheelSpin += (vh.speed * dt) / wheelR;
 
       vh.rig.group.position.set(vh.x, this.groundAt(vh.x, vh.z), vh.z);
       vh.rig.group.rotation.y = vh.yaw;
@@ -3323,8 +3361,10 @@ export class FpsEngine {
       vh.rig.steeringWheel.rotation.z = vh.steerAngle * 2.15;
       for (let i = 0; i < vh.rig.wheels.length; i++) {
         const w = vh.rig.wheels[i];
+        w.rotation.order = 'YXZ';
         w.rotation.x = -vh.wheelSpin;
-        if (i % 2 === 0) w.rotation.y = vh.steerAngle * 0.85;
+        // Front wheels only are index 0 (FL) & 2 (FR); never steer truck's 3rd axle (4/5)!
+        w.rotation.y = i === 0 || i === 2 ? vh.steerAngle * 0.85 : 0;
       }
 
       if (vh.driverId && vh.driverId !== this.localPlayerId && Math.abs(vh.speed) > 1.8) {
@@ -3974,6 +4014,21 @@ export class FpsEngine {
         damage: spec.damage,
       });
       if (this.multiplayerMode) {
+        this.mpClient.sendState({
+          x: this.playerX,
+          y: this.playerY,
+          z: this.playerZ,
+          yaw: this.playerYaw,
+          pitch: this.playerPitch,
+          crouching: this.crouching,
+          sliding: this.isSliding,
+          sprinting: this.sprinting,
+          superSprinting: this.superSprinting,
+          ads: this.ads,
+          reloading: this.reloadTimer > 0,
+          lean: Number(this.leanAmount.toFixed(2)),
+          weaponId: this.weaponId,
+        }, true);
         this.mpClient.sendShot({
           weaponId: this.weaponId,
           muzzle: { x: muzzleWorld.x, y: muzzleWorld.y, z: muzzleWorld.z },
@@ -3983,6 +4038,8 @@ export class FpsEngine {
             z: muzzleWorld.z + dir.z * 38,
           },
           velocity: { x: vx, y: vy, z: vz },
+          yaw: this.playerYaw,
+          pitch: this.playerPitch,
           hits: [],
         });
       }
@@ -4171,10 +4228,27 @@ export class FpsEngine {
     }
 
     if (this.multiplayerMode) {
+      this.mpClient.sendState({
+        x: this.playerX,
+        y: this.playerY,
+        z: this.playerZ,
+        yaw: this.playerYaw,
+        pitch: this.playerPitch,
+        crouching: this.crouching,
+        sliding: this.isSliding,
+        sprinting: this.sprinting,
+        superSprinting: this.superSprinting,
+        ads: this.ads,
+        reloading: this.reloadTimer > 0,
+        lean: Number(this.leanAmount.toFixed(2)),
+        weaponId: this.weaponId,
+      }, true);
       this.mpClient.sendShot({
         weaponId: this.weaponId,
         muzzle: { x: muzzleWorld.x, y: muzzleWorld.y, z: muzzleWorld.z },
         end: lastEnd,
+        yaw: this.playerYaw,
+        pitch: this.playerPitch,
         hits: mpHits,
       });
     }
@@ -4409,7 +4483,8 @@ export class FpsEngine {
     const accelG = (v.speed - prevSpeed) / Math.max(dt, 0.008);
     v.suspPitch = damp(v.suspPitch, THREE.MathUtils.clamp(-accelG * 0.0042, -0.055, 0.055), 8, dt);
     v.suspRoll = damp(v.suspRoll, THREE.MathUtils.clamp(-v.steerAngle * Math.abs(v.speed) * 0.0065, -0.065, 0.065), 8, dt);
-    v.wheelSpin += (v.speed * dt) / 0.38;
+    const driveWheelR = v.def.kind === 'truck' ? 0.52 : v.def.kind === 'jeep' ? 0.46 : v.def.kind === 'pickup' ? 0.42 : v.def.kind === 'suv' ? 0.4 : 0.35;
+    v.wheelSpin += (v.speed * dt) / driveWheelR;
 
     v.rig.group.position.set(v.x, this.groundAt(v.x, v.z), v.z);
     v.rig.group.rotation.y = v.yaw;
@@ -4419,9 +4494,10 @@ export class FpsEngine {
     v.rig.setDriverArmsVisible(this.cameraMode === 'first', v.steerAngle);
     for (let i = 0; i < v.rig.wheels.length; i++) {
       const w = v.rig.wheels[i];
+      w.rotation.order = 'YXZ';
       w.rotation.x = -v.wheelSpin;
-      // Front wheels are index 0 & 2 (z < 0)
-      if (i % 2 === 0) w.rotation.y = v.steerAngle * 0.85;
+      // Front wheels only are index 0 (FL) & 2 (FR); never steer truck's 3rd axle (4/5)!
+      w.rotation.y = i === 0 || i === 2 ? v.steerAngle * 0.85 : 0;
     }
 
     // Ram enemies or remote players at speed!
@@ -4429,7 +4505,7 @@ export class FpsEngine {
       if (Math.abs(v.speed) > 3.8) {
         for (const rp of this.remotePlayers.values()) {
           if (!rp.alive || rp.vehicleId) continue;
-          if (this.multiplayerModeKind === 'ctf' && this.localPlayerTeam && rp.team === this.localPlayerTeam) continue;
+          if ((this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination') && this.localPlayerTeam && rp.team === this.localPlayerTeam) continue;
           if (Math.hypot(rp.x - v.x, rp.z - v.z) < 2.35) {
             this.mpClient.sendVehicleRam(rp.id);
             this.spawnParticles(rp.x, rp.y + 1.0, rp.z, 10, 6.2, 0xff8a36, 0.09, 0.36, 10);

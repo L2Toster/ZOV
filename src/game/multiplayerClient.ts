@@ -44,7 +44,7 @@ export interface MultiplayerClientHandlers {
   onPlayerJoined?: (player: MultiplayerPlayerState) => void;
   onPlayerLeft?: (playerId: string) => void;
   onPlayerState?: (player: MultiplayerPlayerState) => void;
-  onPlayerShot?: (msg: { shooterId: string; weaponId: WeaponId; muzzle: Vec3; end: Vec3; velocity?: Vec3 }) => void;
+  onPlayerShot?: (msg: { shooterId: string; weaponId: WeaponId; muzzle: Vec3; end: Vec3; velocity?: Vec3; yaw?: number; pitch?: number }) => void;
   onPlayerExplosion?: (msg: { shooterId: string; origin: Vec3 }) => void;
   onVehicleState?: (vehicle: MultiplayerVehicleState) => void;
   onPlayerDamaged?: (ev: MultiplayerDamageEvent) => void;
@@ -282,6 +282,8 @@ export class MultiplayerClient {
         muzzle: msg.muzzle as Vec3,
         end: msg.end as Vec3,
         velocity: msg.velocity as Vec3 | undefined,
+        yaw: typeof msg.yaw === 'number' && Number.isFinite(msg.yaw) ? msg.yaw : undefined,
+        pitch: typeof msg.pitch === 'number' && Number.isFinite(msg.pitch) ? msg.pitch : undefined,
       });
     } else if (type === 'player:explosion' && msg.origin) {
       this.handlers.onPlayerExplosion?.({
@@ -327,9 +329,10 @@ export class MultiplayerClient {
   ) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
-    if (!force && now - this.lastStateSentMs < 48) return;
+    if (!force && now - this.lastStateSentMs < 30) return;
     this.lastStateSentMs = now;
-    this.ws.send(JSON.stringify({ type: 'state', ...state }));
+    const normYaw = Math.atan2(Math.sin(state.yaw), Math.cos(state.yaw));
+    this.ws.send(JSON.stringify({ type: 'state', ...state, yaw: normYaw }));
   }
 
   sendShot(payload: {
@@ -337,10 +340,16 @@ export class MultiplayerClient {
     muzzle: Vec3;
     end: Vec3;
     velocity?: Vec3;
+    yaw?: number;
+    pitch?: number;
     hits: Array<{ targetPlayerId: string; isHead: boolean }>;
   }) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: 'shot', ...payload }));
+    const normYaw =
+      typeof payload.yaw === 'number' && Number.isFinite(payload.yaw)
+        ? Math.atan2(Math.sin(payload.yaw), Math.cos(payload.yaw))
+        : undefined;
+    this.ws.send(JSON.stringify({ type: 'shot', ...payload, yaw: normYaw }));
   }
 
   sendExplosion(origin: Vec3) {
@@ -371,9 +380,10 @@ export class MultiplayerClient {
   ) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
-    if (!force && now - this.lastVehicleSentMs < 48) return;
+    if (!force && now - this.lastVehicleSentMs < 30) return;
     this.lastVehicleSentMs = now;
-    this.ws.send(JSON.stringify({ type: 'vehicle:state', ...vehicle }));
+    const normYaw = Math.atan2(Math.sin(vehicle.yaw), Math.cos(vehicle.yaw));
+    this.ws.send(JSON.stringify({ type: 'vehicle:state', ...vehicle, yaw: normYaw }));
   }
 
   sendVehicleRam(targetPlayerId: string) {

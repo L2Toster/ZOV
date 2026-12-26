@@ -321,7 +321,7 @@ export function GameHud({
                 className="flex items-baseline gap-2.5 border-l-2 bg-[#14181a]/82 px-3 py-1"
                 style={{
                   borderColor:
-                    hud.multiplayerModeKind === 'ctf'
+                    hud.multiplayerModeKind === 'ctf' || hud.multiplayerModeKind === 'domination'
                       ? hud.playerTeam === 'bravo'
                         ? '#ef4444'
                         : '#3b82f6'
@@ -333,14 +333,14 @@ export function GameHud({
                     className="hud-label text-[10px] font-bold"
                     style={{
                       color:
-                        hud.multiplayerModeKind === 'ctf'
+                        hud.multiplayerModeKind === 'ctf' || hud.multiplayerModeKind === 'domination'
                           ? hud.playerTeam === 'bravo'
                             ? '#f87171'
                             : '#60a5fa'
                           : '#44d7f5',
                     }}
                   >
-                    {hud.multiplayerModeKind === 'ctf'
+                    {hud.multiplayerModeKind === 'ctf' || hud.multiplayerModeKind === 'domination'
                       ? `КОМАНДА ${hud.playerTeam === 'bravo' ? 'БРАВО' : 'АЛЬФА'}`
                       : 'КАЖДЫЙ ЗА СЕБЯ'}
                   </div>
@@ -417,7 +417,7 @@ export function GameHud({
                   } ${!row.alive ? 'opacity-55' : ''}`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
-                    {hud.multiplayerModeKind === 'ctf' && (
+                    {(hud.multiplayerModeKind === 'ctf' || hud.multiplayerModeKind === 'domination') && (
                       <span
                         className="inline-block h-2.5 w-1.5 shrink-0"
                         style={{ backgroundColor: row.team === 'alpha' ? '#3b82f6' : '#ef4444' }}

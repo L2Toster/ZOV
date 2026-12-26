@@ -546,6 +546,8 @@ async function createApp() {
           muzzle: msg.muzzle as { x: number; y: number; z: number } | undefined,
           end: msg.end as { x: number; y: number; z: number } | undefined,
           velocity: msg.velocity as { x: number; y: number; z: number } | undefined,
+          yaw: typeof msg.yaw === 'number' ? msg.yaw : undefined,
+          pitch: typeof msg.pitch === 'number' ? msg.pitch : undefined,
           hits: Array.isArray(msg.hits) ? (msg.hits as Array<{ targetPlayerId: string; isHead?: boolean }>) : undefined,
         });
         if (!res.accepted) return;
@@ -559,6 +561,8 @@ async function createApp() {
             muzzle: res.muzzle,
             end: res.end,
             velocity: res.velocity,
+            yaw: res.yaw,
+            pitch: res.pitch,
           },
           ws
         );

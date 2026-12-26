@@ -921,13 +921,13 @@ export class GameAudio {
       0.72, 2450, 0.072
     );
     this.schedule(() => {
-      this.playSteelSlide(0.18, 920, 440, 0.11);
-      this.playMechImpact(0.18, 1250, 210);
+      this.playBoltRack(0.24, 0.088, 1280, 640);
+      this.schedule(() => this.playMechClick(0.22, 1850, 260), 58);
       this.schedule(() => {
-        this.playSteelSlide(0.2, 520, 1180, 0.105);
-        this.playMechImpact(0.22, 1520, 250);
-      }, 145);
-    }, 270);
+        this.playBoltRack(0.26, 0.082, 760, 1520);
+        this.playMagClunk(0.28, 1620, 155);
+      }, 152);
+    }, 265);
   }
 
   /** SV-98 (7.62×54R): thunderous, ultra-powerful open-air sniper boom with massive pressure wave & canyon tail */
@@ -958,16 +958,15 @@ export class GameAudio {
     }, 210);
   }
 
-  /** Heavy, tactile steel manual bolt-cycle synced with the SV-98 post-shot animation */
+  /** Crisp, tactile steel manual bolt-cycle synced with the SV-98 post-shot animation */
   playSniperBoltCycle(delayMs = 240) {
     this.schedule(() => {
-      this.playMechImpact(0.2, 1480, 240);
-      this.playSteelSlide(0.18, 1280, 560, 0.125);
-      this.playMechImpact(0.14, 2100, 320);
+      this.playMechClick(0.22, 2350, 310);
+      this.schedule(() => this.playBoltRack(0.21, 0.092, 1680, 740), 42);
       this.schedule(() => {
-        this.playSteelSlide(0.19, 620, 1420, 0.115);
-        this.playMechImpact(0.26, 1620, 285);
-      }, 220);
+        this.playBoltRack(0.22, 0.086, 860, 1780);
+        this.schedule(() => this.playMagClunk(0.29, 2180, 175), 76);
+      }, 225);
     }, delayMs);
   }
 
@@ -1038,132 +1037,131 @@ export class GameAudio {
     src.stop(now + 0.032);
   }
 
-  /** Realistic metal-on-metal sliding friction with bright micro-grain */
-  private playSteelSlide(vol = 0.16, startFreq = 1200, endFreq = 540, dur = 0.11) {
+  /** Tight AAA-shooter mechanical latch click (short filtered impulse + tiny polymer/steel snap, zero beep) */
+  private playMechClick(vol = 0.18, snapHz = 2150, bodyHz = 360) {
     const r = this.ready();
     if (!r || !this.noiseBuffer) return;
     const now = r.ctx.currentTime;
+
+    // 1. Razor-fast 18ms metallic detent transient
     const src = r.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
-    const f = r.ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.setValueAtTime(startFreq, now);
-    f.frequency.exponentialRampToValueAtTime(Math.max(160, endFreq), now + dur);
-    f.Q.value = 2.4;
-    const hp = r.ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 420;
+    const bp = r.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(snapHz, now);
+    bp.frequency.exponentialRampToValueAtTime(Math.max(550, snapHz * 0.45), now + 0.02);
+    bp.Q.value = 3.2;
+    const lp = r.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 3800;
     const g = r.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(vol, now + 0.01);
-    g.gain.setValueAtTime(vol * 0.85, now + dur * 0.55);
-    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(f).connect(hp).connect(g).connect(r.out);
-    this.trackVoice(src, [src, f, hp, g]);
+    g.gain.linearRampToValueAtTime(vol * 1.45, now + 0.0015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.022);
+    src.connect(bp).connect(lp).connect(g).connect(r.out);
+    this.trackVoice(src, [src, bp, lp, g]);
     src.start(now, Math.random() * 0.45);
-    src.stop(now + dur + 0.02);
+    src.stop(now + 0.028);
+
+    // 2. Short damped housing tick (bandpass noise burst — sounds like real steel, never a synth tone)
+    if (this.canSpawnVoice()) {
+      const bSrc = r.ctx.createBufferSource();
+      bSrc.buffer = this.noiseBuffer;
+      const bBp = r.ctx.createBiquadFilter();
+      bBp.type = 'bandpass';
+      bBp.frequency.setValueAtTime(bodyHz, now);
+      bBp.Q.value = 2.6;
+      const bG = r.ctx.createGain();
+      bG.gain.setValueAtTime(0.001, now);
+      bG.gain.linearRampToValueAtTime(vol * 1.15, now + 0.002);
+      bG.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+      bSrc.connect(bBp).connect(bG).connect(r.out);
+      this.trackVoice(bSrc, [bSrc, bBp, bG]);
+      bSrc.start(now, Math.random() * 0.45);
+      bSrc.stop(now + 0.032);
+    }
   }
 
-  /** Metallic bolt / magazine / tube sliding scrape (public alias) */
-  playMetallicScrape(vol = 0.14, startFreq = 1150, endFreq = 540, dur = 0.095) {
-    this.playSteelSlide(vol, startFreq, endFreq, dur);
-  }
-
-  /** Multi-layered mechanical latch/receiver impact (sharp steel transient + damped chassis resonance) */
-  private playMechImpact(vol = 0.2, snapFreq = 1650, bodyFreq = 240, resonanceHz = 0) {
+  /** Heavy, deeply satisfying magazine seat / bolt slam ("THUNK-CLAK!") without harsh whine */
+  private playMagClunk(vol = 0.28, snapHz = 1880, thudHz = 158) {
     const r = this.ready();
     if (!r || !this.noiseBuffer) return;
     const now = r.ctx.currentTime;
 
-    // 1. Crisp mechanical contact transient (white noise burst, NOT oscillator beep)
-    const nSrc = r.ctx.createBufferSource();
-    nSrc.buffer = this.noiseBuffer;
-    const nf = r.ctx.createBiquadFilter();
-    nf.type = 'bandpass';
-    nf.frequency.setValueAtTime(snapFreq, now);
-    nf.frequency.exponentialRampToValueAtTime(Math.max(400, snapFreq * 0.5), now + 0.032);
-    nf.Q.value = 1.9;
-    const ng = r.ctx.createGain();
-    ng.gain.setValueAtTime(0.001, now);
-    ng.gain.linearRampToValueAtTime(vol * 1.35, now + 0.002);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
-    nSrc.connect(nf).connect(ng).connect(r.out);
-    this.trackVoice(nSrc, [nSrc, nf, ng]);
-    nSrc.start(now, Math.random() * 0.5);
-    nSrc.stop(now + 0.045);
+    // 1. Deep tight receiver body knock (very short 32ms sine drop — pure punch, zero ringing)
+    const thud = r.ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(thudHz, now);
+    thud.frequency.exponentialRampToValueAtTime(48, now + 0.036);
+    const tg = r.ctx.createGain();
+    tg.gain.setValueAtTime(vol * 0.95, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+    thud.connect(tg).connect(r.out);
+    this.trackVoice(thud, [thud, tg]);
+    thud.start(now);
+    thud.stop(now + 0.048);
 
-    // 2. Heavy receiver/magazine body thud
-    if (this.canSpawnVoice()) {
-      const body = r.ctx.createOscillator();
-      body.type = 'triangle';
-      body.frequency.setValueAtTime(bodyFreq, now);
-      body.frequency.exponentialRampToValueAtTime(52, now + 0.055);
-      const blp = r.ctx.createBiquadFilter();
-      blp.type = 'lowpass';
-      blp.frequency.value = Math.max(260, bodyFreq * 2.2);
-      const bg = r.ctx.createGain();
-      bg.gain.setValueAtTime(vol * 0.85, now);
-      bg.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
-      body.connect(blp).connect(bg).connect(r.out);
-      this.trackVoice(body, [body, blp, bg]);
-      body.start(now);
-      body.stop(now + 0.068);
-    }
+    // 2. Hard polymer/steel slap contact transient
+    this.playMechClick(vol * 0.85, snapHz, Math.max(240, thudHz * 2.4));
 
-    // 3. Subtle steel spring/chamber ring when requested (e.g. AK bolt release, SV-98 lock)
-    if (resonanceHz > 0 && this.canSpawnVoice()) {
-      const ring = r.ctx.createOscillator();
-      ring.type = 'sine';
-      ring.frequency.setValueAtTime(resonanceHz, now);
-      ring.frequency.exponentialRampToValueAtTime(resonanceHz * 0.94, now + 0.09);
-      const rg = r.ctx.createGain();
-      rg.gain.setValueAtTime(vol * 0.22, now);
-      rg.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
-      ring.connect(rg).connect(r.out);
-      this.trackVoice(ring, [ring, rg]);
-      ring.start(now);
-      ring.stop(now + 0.1);
-    }
+    // 3. Delayed crisp catch-pin double-click 18ms later (signature CS/COD/BF lock feel!)
+    this.scheduleReload(() => this.playMechClick(vol * 0.62, snapHz * 1.24, 520), 18);
   }
 
-  /** Heavy polymer/steel magazine latch clack */
-  playSolidClack(vol = 0.18, snapFreq = 1480, bodyFreq = 230) {
-    this.playMechImpact(vol, snapFreq, bodyFreq);
-  }
-
-  /** Subtle tactical fabric/vest pouch grab sound */
-  private playGearRustle(vol = 0.09, dur = 0.13) {
+  /** Tactile multi-grain metallic bolt/pump stroke (sounds like machined steel on rails, NOT static hiss) */
+  private playBoltRack(vol = 0.22, dur = 0.082, startHz = 1480, endHz = 680) {
     const r = this.ready();
-    if (!r || !this.pinkNoiseBuffer) return;
+    if (!r || !this.noiseBuffer) return;
     const now = r.ctx.currentTime;
-    const src = r.ctx.createBufferSource();
-    src.buffer = this.pinkNoiseBuffer;
-    const bp = r.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1150, now);
-    bp.frequency.linearRampToValueAtTime(1750, now + dur * 0.5);
-    bp.Q.value = 0.7;
-    const g = r.ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(vol, now + dur * 0.35);
-    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(bp).connect(g).connect(r.out);
-    this.trackVoice(src, [src, bp, g]);
-    src.start(now, Math.random() * 0.5);
-    src.stop(now + dur + 0.02);
+
+    // Rapid 3-tap micro-ratchet texture shaped with tight resonant filter (zero harsh hiss)
+    const taps = 3;
+    for (let i = 0; i < taps; i++) {
+      if (!this.canSpawnVoice()) break;
+      const t = i / (taps - 1);
+      const offset = t * dur * 0.68;
+      const freq = startHz + (endHz - startHz) * t;
+      const tapDur = Math.max(0.022, dur * 0.44);
+      const src = r.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = r.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq, now + offset);
+      bp.frequency.exponentialRampToValueAtTime(Math.max(260, freq * 0.72), now + offset + tapDur);
+      bp.Q.value = 3.8;
+      const lp = r.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3300;
+      const g = r.ctx.createGain();
+      const tapVol = vol * (0.78 + t * 0.34);
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(tapVol, now + offset + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + tapDur);
+      src.connect(bp).connect(lp).connect(g).connect(r.out);
+      this.trackVoice(src, [src, bp, lp, g]);
+      src.start(now + offset, Math.random() * 0.45);
+      src.stop(now + offset + tapDur + 0.01);
+    }
   }
 
-  /** Tactile brass/23mm shell sliding into shotgun loading gate & tube spring click */
-  private playShellThumbLoad(vol = 0.19) {
-    const r = this.ready();
-    if (!r) return;
-    this.playGearRustle(vol * 0.35, 0.08);
-    this.playSteelSlide(vol * 0.78, 1720, 860, 0.068);
-    this.scheduleReload(() => this.playMechImpact(vol * 1.05, 1950, 290, 2450), 54);
+  /** Metallic bolt / magazine sliding scrape (public alias) */
+  playMetallicScrape(vol = 0.16, startFreq = 1350, endFreq = 640, dur = 0.085) {
+    this.playBoltRack(vol, dur, startFreq, endFreq);
   }
 
-  /** Hollow tube / gear pouch thump for RPG-7 or drum tap */
-  private playHollowThump(vol = 0.2, startFreq = 165, endFreq = 58, dur = 0.11) {
+  /** Heavy polymer/steel magazine latch clack (public alias) */
+  playSolidClack(vol = 0.22, snapFreq = 1820, bodyFreq = 165) {
+    this.playMagClunk(vol, snapFreq, bodyFreq);
+  }
+
+  /** Crisp 23mm shotgun shell push past loading gate (spring tension rises subtly with pitchOffset) */
+  private playShellThumbLoad(vol = 0.22, pitchOffset = 1.0) {
+    this.playBoltRack(vol * 0.62, 0.048, 1250 * pitchOffset, 1850 * pitchOffset);
+    this.scheduleReload(() => this.playMagClunk(vol * 0.78, 2150 * pitchOffset, 195 * pitchOffset), 34);
+  }
+
+  /** Solid hollow steel tube knock (RPG-7 warhead seat / helical drum tap) */
+  private playHollowThump(vol = 0.24, startFreq = 152, endFreq = 52, dur = 0.09) {
     const r = this.ready();
     if (!r) return;
     const now = r.ctx.currentTime;
@@ -1173,91 +1171,80 @@ export class GameAudio {
     osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
     const g = r.ctx.createGain();
     g.gain.setValueAtTime(vol, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.018);
     osc.connect(g).connect(r.out);
     this.trackVoice(osc, [osc, g]);
     osc.start(now);
-    osc.stop(now + dur + 0.03);
-    if (this.noiseBuffer && this.canSpawnVoice()) {
-      this.playSteelSlide(vol * 0.32, startFreq * 2.2, startFreq * 1.1, dur * 0.85);
-    }
+    osc.stop(now + dur + 0.025);
+    this.playMechClick(vol * 0.5, startFreq * 7.5, startFreq * 2.2);
   }
 
-  /** Synchronized multi-stage realistic mechanical reload foley for all 5 firearms */
+  /** Crisp AAA-shooter-style multi-stage mechanical reload sounds for all 5 firearms */
   playReloadSequence(weaponId: WeaponId, durationSec: number) {
     this.cancelReloadAudio();
     const d = Math.max(0.45, durationSec) * 1000;
 
     if (weaponId === 'rifle') {
-      // AK-12M: vest rustle -> paddle latch click -> mag rock-out -> fresh mag slide -> front lip catch + firm rock-lock -> bolt pull back -> heavy forward slam + spring ring
-      this.scheduleReload(() => this.playGearRustle(0.08, 0.11), d * 0.04);
-      this.scheduleReload(() => this.playMechImpact(0.18, 1380, 240), d * 0.11);
-      this.scheduleReload(() => this.playSteelSlide(0.18, 1180, 560, 0.125), d * 0.21);
-      this.scheduleReload(() => this.playGearRustle(0.1, 0.14), d * 0.34);
-      this.scheduleReload(() => this.playSteelSlide(0.17, 620, 1280, 0.115), d * 0.47);
-      this.scheduleReload(() => this.playMechImpact(0.28, 1650, 285, 1980), d * 0.58);
-      this.scheduleReload(() => this.playSteelSlide(0.24, 1780, 720, 0.1), d * 0.76);
-      this.scheduleReload(() => this.playMechImpact(0.3, 2150, 320, 2650), d * 0.89);
+      // AK-12M: paddle click -> mag rock-out -> crisp mag rock-and-lock -> charging handle CHHK-CLAK!
+      this.scheduleReload(() => this.playMechClick(0.2, 2050, 340), d * 0.09);
+      this.scheduleReload(() => this.playBoltRack(0.19, 0.082, 1380, 620), d * 0.2);
+      this.scheduleReload(() => this.playMechClick(0.14, 1480, 260), d * 0.34);
+      this.scheduleReload(() => this.playBoltRack(0.19, 0.072, 780, 1520), d * 0.47);
+      this.scheduleReload(() => this.playMagClunk(0.32, 1860, 155), d * 0.57);
+      this.scheduleReload(() => this.playBoltRack(0.26, 0.078, 1780, 820), d * 0.77);
+      this.scheduleReload(() => this.playMagClunk(0.34, 2320, 172), d * 0.89);
     } else if (weaponId === 'shotgun') {
-      // KS-23: cant & gear -> 4 heavy 23mm shells pushed past loading gate -> massive dual-bar pump rack back & forward
+      // KS-23: shoulder tilt -> 4 rising brass shells thumb-loaded -> deep heavy CHHK-CLACK pump rack!
+      this.scheduleReload(() => this.playHollowThump(0.17, 142, 54, 0.068), d * 0.08);
+      this.scheduleReload(() => this.playShellThumbLoad(0.21, 0.94), d * 0.2);
+      this.scheduleReload(() => this.playShellThumbLoad(0.22, 1.0), d * 0.34);
+      this.scheduleReload(() => this.playShellThumbLoad(0.23, 1.06), d * 0.48);
+      this.scheduleReload(() => this.playShellThumbLoad(0.24, 1.13), d * 0.62);
       this.scheduleReload(() => {
-        this.playGearRustle(0.09, 0.12);
-        this.playHollowThump(0.16, 150, 58, 0.085);
-      }, d * 0.08);
-      this.scheduleReload(() => this.playShellThumbLoad(0.19), d * 0.21);
-      this.scheduleReload(() => this.playShellThumbLoad(0.2), d * 0.35);
-      this.scheduleReload(() => this.playShellThumbLoad(0.21), d * 0.49);
-      this.scheduleReload(() => this.playShellThumbLoad(0.22), d * 0.63);
+        this.playBoltRack(0.28, 0.088, 1180, 560);
+        this.scheduleReload(() => this.playMechClick(0.24, 1750, 250), 56);
+      }, d * 0.77);
       this.scheduleReload(() => {
-        this.playSteelSlide(0.26, 980, 440, 0.105);
-        this.playMechImpact(0.22, 1180, 200);
-      }, d * 0.78);
-      this.scheduleReload(() => {
-        this.playSteelSlide(0.28, 560, 1340, 0.098);
-        this.playMechImpact(0.32, 1580, 270, 1820);
-      }, d * 0.91);
+        this.playBoltRack(0.3, 0.082, 720, 1480);
+        this.playMagClunk(0.36, 1650, 146);
+      }, d * 0.9);
     } else if (weaponId === 'sniper') {
-      // SV-98: unlock bolt -> heavy bolt slide back -> mag release & scrape out -> pouch -> seat fresh mag + click -> bolt forward -> lock detent
-      this.scheduleReload(() => this.playMechImpact(0.2, 1560, 255), d * 0.06);
-      this.scheduleReload(() => this.playSteelSlide(0.2, 1380, 540, 0.12), d * 0.15);
-      this.scheduleReload(() => this.playMechImpact(0.18, 1120, 205), d * 0.27);
-      this.scheduleReload(() => this.playSteelSlide(0.16, 940, 490, 0.125), d * 0.33);
-      this.scheduleReload(() => this.playGearRustle(0.09, 0.12), d * 0.43);
-      this.scheduleReload(() => this.playSteelSlide(0.19, 580, 1180, 0.12), d * 0.53);
-      this.scheduleReload(() => this.playMechImpact(0.3, 1480, 265, 1740), d * 0.64);
-      this.scheduleReload(() => this.playSteelSlide(0.22, 640, 1520, 0.115), d * 0.77);
-      this.scheduleReload(() => this.playMechImpact(0.34, 1860, 315, 2240), d * 0.89);
+      // SV-98: bolt lift click -> mag release & slide out -> solid steel mag lock -> bolt forward & crisp detent lock!
+      this.scheduleReload(() => this.playMechClick(0.22, 2350, 320), d * 0.06);
+      this.scheduleReload(() => this.playBoltRack(0.21, 0.09, 1620, 680), d * 0.14);
+      this.scheduleReload(() => this.playMechClick(0.2, 1540, 260), d * 0.28);
+      this.scheduleReload(() => this.playBoltRack(0.18, 0.085, 1120, 540), d * 0.35);
+      this.scheduleReload(() => this.playBoltRack(0.2, 0.08, 680, 1380), d * 0.54);
+      this.scheduleReload(() => this.playMagClunk(0.33, 1720, 152), d * 0.64);
+      this.scheduleReload(() => this.playBoltRack(0.24, 0.086, 780, 1660), d * 0.78);
+      this.scheduleReload(() => this.playMagClunk(0.35, 2240, 168), d * 0.89);
     } else if (weaponId === 'smg') {
-      // PP-19: fast helical drum release -> twist out -> snap fresh drum in -> slap -> crisp charging handle snap
-      this.scheduleReload(() => this.playMechImpact(0.17, 1620, 260), d * 0.1);
-      this.scheduleReload(() => this.playSteelSlide(0.17, 1580, 740, 0.095), d * 0.22);
-      this.scheduleReload(() => this.playGearRustle(0.08, 0.1), d * 0.35);
-      this.scheduleReload(() => this.playHollowThump(0.19, 215, 76, 0.075), d * 0.47);
-      this.scheduleReload(() => this.playMechImpact(0.26, 1920, 295, 2320), d * 0.59);
-      this.scheduleReload(() => this.playSteelSlide(0.2, 1980, 880, 0.08), d * 0.78);
-      this.scheduleReload(() => this.playMechImpact(0.28, 2420, 345, 2850), d * 0.9);
+      // PP-19: crisp compact drum release -> flick out -> tight polymer seat -> quick charging handle snap!
+      this.scheduleReload(() => this.playMechClick(0.2, 2280, 380), d * 0.09);
+      this.scheduleReload(() => this.playBoltRack(0.19, 0.066, 1820, 920), d * 0.21);
+      this.scheduleReload(() => this.playHollowThump(0.2, 210, 82, 0.056), d * 0.45);
+      this.scheduleReload(() => this.playMagClunk(0.3, 2250, 185), d * 0.57);
+      this.scheduleReload(() => this.playBoltRack(0.22, 0.06, 2150, 1080), d * 0.78);
+      this.scheduleReload(() => this.playMagClunk(0.3, 2620, 215), d * 0.9);
     } else {
-      // RPG-7: shoulder tilt & sling rustle -> long hollow steel slide of PG-7V warhead down muzzle -> deep chamber seat thump -> twist index -> detent pin click -> hammer cock
-      this.scheduleReload(() => {
-        this.playGearRustle(0.12, 0.18);
-        this.playHollowThump(0.2, 148, 54, 0.12);
-      }, d * 0.08);
-      this.scheduleReload(() => this.playSteelSlide(0.24, 680, 360, 0.32), d * 0.26);
-      this.scheduleReload(() => this.playHollowThump(0.32, 128, 40, 0.16), d * 0.54);
-      this.scheduleReload(() => this.playSteelSlide(0.18, 520, 1220, 0.11), d * 0.66);
-      this.scheduleReload(() => this.playMechImpact(0.32, 1560, 235, 1420), d * 0.76);
-      this.scheduleReload(() => this.playMechImpact(0.26, 2180, 290, 2720), d * 0.9);
+      // RPG-7: shoulder shift -> PG-7V warhead guided down steel tube -> deep solid seat knock -> detent pin click -> hammer cock!
+      this.scheduleReload(() => this.playHollowThump(0.22, 138, 48, 0.095), d * 0.08);
+      this.scheduleReload(() => this.playBoltRack(0.22, 0.14, 720, 420), d * 0.26);
+      this.scheduleReload(() => this.playBoltRack(0.24, 0.12, 620, 380), d * 0.4);
+      this.scheduleReload(() => this.playHollowThump(0.36, 122, 38, 0.12), d * 0.54);
+      this.scheduleReload(() => this.playBoltRack(0.18, 0.072, 640, 1280), d * 0.67);
+      this.scheduleReload(() => this.playMagClunk(0.33, 1840, 148), d * 0.77);
+      this.scheduleReload(() => this.playMechClick(0.28, 2460, 280), d * 0.9);
     }
   }
 
   playReloadStart() {
-    this.playClick(0.13, 680);
-    this.schedule(() => this.playClick(0.11, 490), 145);
+    this.playMechClick(0.16, 1920, 310);
+    this.schedule(() => this.playBoltRack(0.14, 0.065, 1350, 680), 85);
   }
 
   playReloadComplete() {
-    this.playClick(0.14, 960);
-    this.schedule(() => this.playClick(0.16, 1580), 95);
+    this.playMagClunk(0.22, 2120, 170);
   }
 
   /**

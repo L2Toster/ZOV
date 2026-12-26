@@ -511,7 +511,11 @@ export function buildRubezhMap(tex: TextureBundle, castShadows: boolean): LargeM
       const cont = buildShippingContainer(tex, w, h, d, col, `РБ-${i % 9}`, castShadows);
       cont.position.set(cx, b.minY, cz);
       group.add(cont);
-      hitMeshes.push(cont);
+      cont.traverse((o) => {
+        if (o instanceof THREE.Mesh && !(o.material instanceof THREE.MeshBasicMaterial && (o.material as THREE.MeshBasicMaterial).transparent && !(o.material as THREE.MeshBasicMaterial).depthWrite)) {
+          hitMeshes.push(o);
+        }
+      });
       addContactShadow(cx, b.minY, cz, w * 1.45, d * 1.45);
       continue;
     }
@@ -521,7 +525,11 @@ export function buildRubezhMap(tex: TextureBundle, castShadows: boolean): LargeM
       sb.position.set(cx, b.minY, cz);
       if (d > w) sb.rotation.y = Math.PI / 2;
       group.add(sb);
-      hitMeshes.push(sb);
+      sb.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+          hitMeshes.push(o);
+        }
+      });
       addContactShadow(cx, b.minY, cz, w * 1.5, d * 1.5);
       continue;
     }
@@ -591,7 +599,9 @@ export function buildRubezhMap(tex: TextureBundle, castShadows: boolean): LargeM
         logGroup.position.set(cx, b.minY, cz);
         if (d > w) logGroup.rotation.y = Math.PI / 2;
         group.add(logGroup);
-        hitMeshes.push(logGroup);
+        logGroup.traverse((o) => {
+          if (o instanceof THREE.Mesh) hitMeshes.push(o);
+        });
       } else {
         const crate = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, d)), woodMat);
         crate.position.set(cx, b.minY + h * 0.5, cz);
