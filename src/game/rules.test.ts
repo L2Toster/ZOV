@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   canSprint,
   canStartSlide,
+  clampToMapBounds,
   computeClassStats,
   computeExplosionDamage,
   computeHitDamage,
@@ -15,6 +16,7 @@ import {
   isPositionClear,
   resolveCircleCollisions,
   resolveVehicleCollisions,
+  stepDominationPoints,
   stepVehicleKinematics,
   supportHeightAt,
   vehicleSupportHeightAt,
@@ -32,6 +34,16 @@ import {
   WEAPON_PICKUPS,
   WEAPONS,
 } from './worldData';
+import {
+  groundHeightAtRubezh,
+  RUBEZH_AREA_M2,
+  RUBEZH_COLLIDERS,
+  RUBEZH_CONTROL_POINTS,
+  RUBEZH_HALF_SIZE,
+  RUBEZH_PICKUPS,
+  RUBEZH_TEAM_SPAWNS,
+  RUBEZH_VEHICLE_DEFS,
+} from './largeMapData';
 
 test('player spawn is clear and has unobstructed north vista toward Radar Tower', () => {
   assert.equal(isPositionClear(PLAYER_SPAWN.x, PLAYER_SPAWN.z, PLAYER_RADIUS, MAP_COLLIDERS), true);
@@ -273,4 +285,108 @@ test('hip-fire and ADS both return player to normal stance during sprint', () =>
     canSprint({ shiftHeld: true, superSprintLatch: false, forward: 1, ads: true, crouching: false, stamina: 80, fireStanceTimer: 0 }),
     false
   );
+});
+
+test('Rubezh map matches 417 867 m² area, flat landmark pads, raised outer hills, and clear 12-vehicle spawns', () => {
+  assert.equal(RUBEZH_AREA_M2, 417_867);
+  const actualArea = (RUBEZH_HALF_SIZE * 2) * (RUBEZH_HALF_SIZE * 2);
+  assert.ok(Math.abs(actualArea - 417_867) < 2, `Expected ~417 867 m², got ${actualArea}`);
+
+  assert.equal(RUBEZH_CONTROL_POINTS.length, 5);
+  assert.equal(RUBEZH_VEHICLE_DEFS.length, 12);
+
+  for (const pt of RUBEZH_CONTROL_POINTS) {
+    assert.equal(groundHeightAtRubezh(pt.x, pt.z), 0, `Control point ${pt.label} pad should be flat`);
+  }
+  assert.ok(groundHeightAtRubezh(390, 0) > 4, 'Outer border hills should rise around Rubezh');
+  assert.ok(groundHeightAtRubezh(0, -395) > 4, 'North perimeter ridge should elevate');
+
+  const boxClear = (x: number, z: number, r: number) => {
+    for (const b of RUBEZH_COLLIDERS) {
+      if (b.maxY < 0.2) continue;
+      const cx = Math.max(b.minX, Math.min(x, b.maxX));
+      const cz = Math.max(b.minZ, Math.min(z, b.maxZ));
+      if (Math.hypot(x - cx, z - cz) < r) return false;
+    }
+    return Math.abs(x) <= RUBEZH_HALF_SIZE && Math.abs(z) <= RUBEZH_HALF_SIZE;
+  };
+
+  for (const vh of RUBEZH_VEHICLE_DEFS) {
+    assert.equal(boxClear(vh.x, vh.z, 1.15), true, `Rubezh vehicle ${vh.id} (${vh.x}, ${vh.z}) overlaps collider`);
+  }
+  for (const team of ['alpha', 'bravo'] as const) {
+    for (const sp of RUBEZH_TEAM_SPAWNS[team]) {
+      assert.equal(boxClear(sp.x, sp.z, 0.7), true, `Rubezh ${team} spawn (${sp.x}, ${sp.z}) overlaps collider`);
+    }
+  }
+  assert.ok(RUBEZH_PICKUPS.length >= 17, `Expected >= 17 Rubezh supply crates, got ${RUBEZH_PICKUPS.length}`);
+  for (const p of RUBEZH_PICKUPS) {
+    assert.equal(boxClear(p.x, p.z, 0.75), true, `Rubezh pickup ${p.id} (${p.x}, ${p.z}) overlaps collider`);
+  }
+
+  const zClamp = clampToMapBounds(999, 0, 'zarya');
+  assert.equal(zClamp.clamped, true);
+  assert.ok(Math.hypot(zClamp.x, zClamp.z) <= 86.01);
+
+  const rClamp = clampToMapBounds(500, -500, 'rubezh');
+  assert.equal(rClamp.clamped, true);
+  assert.ok(Math.abs(rClamp.x) < RUBEZH_HALF_SIZE && Math.abs(rClamp.z) < RUBEZH_HALF_SIZE);
+
+  // Verify resolveCircleCollisions with map clampRadius=9999 allows walking to far Rubezh control points (>86m!)
+  const farWalk = resolveCircleCollisions(0, 215, 0.55, 0, RUBEZH_COLLIDERS, 9999);
+  assert.ok(farWalk.z > 200, `Expected player to reach z > 200 on Rubezh, got ${farWalk.z}`);
+  assert.equal(WEAPONS.launcher.magSize, 1, 'RPG-7 must be a single-shot reloadable tube');
+});
+
+test('domination control points neutralize, capture, pause while contested, and bleed enemy tickets', () => {
+  const points = [
+    {
+      id: 'pt-c',
+      label: 'C',
+      name: 'Завод',
+      x: 0,
+      z: 0,
+      radius: 15,
+      owner: null as 'alpha' | 'bravo' | null,
+      progress: 0,
+      capturingTeam: null as 'alpha' | 'bravo' | null,
+      contested: false,
+      alphaCount: 0,
+      bravoCount: 0,
+    },
+  ];
+  const tickets = { alpha: 500, bravo: 500 };
+
+  // Contested: 1 Alpha and 1 Bravo inside -> progress pauses
+  const contestedRes = stepDominationPoints(
+    points,
+    tickets,
+    [
+      { team: 'alpha', x: 1, z: 1, alive: true },
+      { team: 'bravo', x: -1, z: -1, alive: true },
+    ],
+    2
+  );
+  assert.equal(points[0].contested, true);
+  assert.equal(points[0].progress, 0);
+  assert.equal(contestedRes.events.length, 0);
+
+  // Alpha alone captures C over several steps (12%/s -> ~8.5s)
+  for (let i = 0; i < 6; i++) {
+    stepDominationPoints(points, tickets, [{ team: 'alpha', x: 0, z: 0, alive: true }], 1.6);
+  }
+  assert.equal(points[0].owner, 'alpha');
+  assert.equal(points[0].progress, 100);
+  assert.ok(tickets.bravo < 500, 'Holding more points must drain Bravo tickets');
+  assert.equal(tickets.alpha, 500);
+
+  // Bravo pushes Alpha out and neutralizes C first
+  let neutralized = false;
+  for (let i = 0; i < 6; i++) {
+    const res = stepDominationPoints(points, tickets, [{ team: 'bravo', x: 0, z: 0, alive: true }], 1.6);
+    if (res.events.some((e) => e.kind === 'neutralized')) neutralized = true;
+  }
+  assert.equal(neutralized, true);
+  assert.equal(points[0].owner, null);
+  assert.ok(points[0].progress <= 0);
 });

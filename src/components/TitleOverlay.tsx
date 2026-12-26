@@ -1,12 +1,14 @@
-import { Crosshair, Music2, Shield, Trophy, Users, Volume2, Wrench, Zap } from 'lucide-react';
-import type { LoadoutConfig, OperatorClassId, PerkId, WeaponId } from '../game/types';
+import { Crosshair, MapPin, Music2, Shield, Trophy, Users, Volume2, Wrench, Zap } from 'lucide-react';
+import type { LoadoutConfig, MapId, OperatorClassId, PerkId, WeaponId } from '../game/types';
 import { OPERATOR_CLASS_LIST, OPERATOR_CLASSES, PERK_LIST, WEAPONS } from '../game/worldData';
 
 interface TitleOverlayProps {
   bestScore: number;
+  selectedMap: MapId;
   loadout: LoadoutConfig;
   masterVolume: number;
   musicVolume: number;
+  onSelectMap: (mapId: MapId) => void;
   onLoadoutChange: (next: LoadoutConfig) => void;
   onMasterVolumeChange: (v: number) => void;
   onMusicVolumeChange: (v: number) => void;
@@ -26,9 +28,11 @@ function ClassIcon({ id, className }: { id: OperatorClassId; className?: string 
 
 export function TitleOverlay({
   bestScore,
+  selectedMap,
   loadout,
   masterVolume,
   musicVolume,
+  onSelectMap,
   onLoadoutChange,
   onMasterVolumeChange,
   onMusicVolumeChange,
@@ -121,7 +125,49 @@ export function TitleOverlay({
             <rect x="286" y="114" width="42" height="4" fill="#e84a36" />
           </svg>
 
-          <div className="mt-5 flex flex-wrap items-center gap-3.5">
+          {/* Tactical Map & Mode Switcher */}
+          <div className="pointer-events-auto mt-4 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-map="rubezh"
+              onClick={() => onSelectMap('rubezh')}
+              className={`cursor-pointer border px-3 py-2 text-left transition-colors ${
+                selectedMap === 'rubezh'
+                  ? 'border-[#e0a23b] bg-[#2a2316]/95 text-[#f7f0e2]'
+                  : 'border-[#d6c9aa]/25 bg-[#121619]/85 text-[#d6c9aa]/80 hover:border-[#d6c9aa]/55'
+              }`}
+              style={{ borderRadius: '2px' }}
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold tracking-[0.08em]">
+                <MapPin className={`h-3.5 w-3.5 ${selectedMap === 'rubezh' ? 'text-[#e0a23b]' : 'text-[#d6c9aa]/60'}`} />
+                ПОЛИГОН «РУБЕЖ»
+              </div>
+              <div className="mt-0.5 text-[9.5px] font-semibold text-[#d6c9aa]/75">
+                417 867 м² · Захват точек · 12 машин
+              </div>
+            </button>
+            <button
+              type="button"
+              data-map="zarya"
+              onClick={() => onSelectMap('zarya')}
+              className={`cursor-pointer border px-3 py-2 text-left transition-colors ${
+                selectedMap === 'zarya'
+                  ? 'border-[#44d7f5] bg-[#14272e]/95 text-[#eefbff]'
+                  : 'border-[#d6c9aa]/25 bg-[#121619]/85 text-[#d6c9aa]/80 hover:border-[#d6c9aa]/55'
+              }`}
+              style={{ borderRadius: '2px' }}
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold tracking-[0.08em]">
+                <Shield className={`h-3.5 w-3.5 ${selectedMap === 'zarya' ? 'text-[#44d7f5]' : 'text-[#d6c9aa]/60'}`} />
+                СЕКТОР «ЗАРЯ»
+              </div>
+              <div className="mt-0.5 text-[9.5px] font-semibold text-[#d6c9aa]/75">
+                Оборона · Волны · Боссы
+              </div>
+            </button>
+          </div>
+
+          <div className="mt-3.5 flex flex-wrap items-center gap-3.5">
             <button
               type="button"
               data-start="true"

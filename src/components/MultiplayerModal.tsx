@@ -1,7 +1,7 @@
-import { Check, Flag, Link2, Plus, RefreshCw, Users, X } from 'lucide-react';
+import { Check, Flag, Link2, MapPin, Plus, RefreshCw, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { fetchMultiplayerRooms } from '../game/multiplayerClient';
-import type { MultiplayerRoomMode, MultiplayerRoomSummary, TeamId } from '../game/types';
+import type { MapId, MultiplayerRoomMode, MultiplayerRoomSummary, TeamId } from '../game/types';
 
 interface MultiplayerModalProps {
   initialPlayerName: string;
@@ -11,6 +11,7 @@ interface MultiplayerModalProps {
     roomId: string;
     roomName?: string;
     mode?: MultiplayerRoomMode;
+    mapId?: MapId;
     preferredTeam?: TeamId;
     playerName: string;
   }) => Promise<{ ok: boolean; error?: string }>;
@@ -24,7 +25,7 @@ export function MultiplayerModal({
 }: MultiplayerModalProps) {
   const [playerName, setPlayerName] = useState(initialPlayerName || 'Оперативник');
   const [preferredTeam, setPreferredTeam] = useState<TeamId | 'auto'>('auto');
-  const [newRoomMode, setNewRoomMode] = useState<MultiplayerRoomMode>('ctf');
+  const [newRoomMode, setNewRoomMode] = useState<MultiplayerRoomMode>('domination');
   const [rooms, setRooms] = useState<MultiplayerRoomSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [customRoomName, setCustomRoomName] = useState('');
@@ -43,7 +44,7 @@ export function MultiplayerModal({
     void loadRooms();
   }, [loadRooms]);
 
-  const handleJoin = async (roomId: string, roomName?: string, mode?: MultiplayerRoomMode) => {
+  const handleJoin = async (roomId: string, roomName?: string, mode?: MultiplayerRoomMode, mapId?: MapId) => {
     const cleanName = playerName.trim();
     if (!cleanName) {
       setError('Введите позывной перед входом в матч.');
@@ -55,6 +56,7 @@ export function MultiplayerModal({
       roomId,
       roomName,
       mode,
+      mapId,
       preferredTeam: preferredTeam === 'auto' ? undefined : preferredTeam,
       playerName: cleanName,
     });
@@ -73,7 +75,8 @@ export function MultiplayerModal({
       return;
     }
     const roomId = `room-${Date.now().toString(36).slice(-5)}`;
-    await handleJoin(roomId, cleanRoom, newRoomMode);
+    const mapId: MapId = newRoomMode === 'domination' ? 'rubezh' : 'zarya';
+    await handleJoin(roomId, cleanRoom, newRoomMode, mapId);
   };
 
   const handleCopyInvite = async (roomId: string) => {
@@ -100,7 +103,7 @@ export function MultiplayerModal({
       aria-label="Мультиплеер"
     >
       <div
-        className="w-full max-w-xl border-2 border-[#44d7f5] bg-[#161b1e] p-6"
+        className="w-full max-w-2xl border-2 border-[#44d7f5] bg-[#161b1e] p-6"
         style={{ borderRadius: '3px', boxShadow: '0 22px 64px rgba(0,0,0,0.75)' }}
       >
         <div className="flex items-center justify-between border-b border-[#d6c9aa]/20 pb-3">
@@ -257,14 +260,21 @@ export function MultiplayerModal({
                           {room.name}
                         </span>
                         <span
-                          className={`inline-flex items-center gap-1 border px-1.5 py-0.5 text-[9px] font-bold tracking-[0.1em] ${
-                            room.mode === 'ctf'
+                          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap border px-1.5 py-0.5 text-[9px] font-bold tracking-[0.1em] ${
+                            room.mode === 'domination'
+                              ? 'border-[#e0a23b]/65 bg-[#2d2211] text-[#f5c05a]'
+                              : room.mode === 'ctf'
                               ? 'border-[#3b82f6]/55 bg-[#16253b] text-[#7cb2ff]'
                               : 'border-[#d99b38]/45 bg-[#262015] text-[#f0b93c]'
                           }`}
                         >
+                          {room.mode === 'domination' && <MapPin className="h-2.5 w-2.5" />}
                           {room.mode === 'ctf' && <Flag className="h-2.5 w-2.5" />}
-                          {room.mode === 'ctf' ? 'ЗАХВАТ ФЛАГА' : 'КАЖДЫЙ ЗА СЕБЯ'}
+                          {room.mode === 'domination'
+                            ? 'ЗАХВАТ ТОЧЕК'
+                            : room.mode === 'ctf'
+                            ? 'ЗАХВАТ ФЛАГА'
+                            : 'КАЖДЫЙ ЗА СЕБЯ'}
                         </span>
                       </div>
                       <div className="mt-0.5 flex items-center gap-3 text-[11px] font-semibold text-[#d6c9aa]/75">
@@ -274,7 +284,10 @@ export function MultiplayerModal({
                             {room.playerCount}/{room.maxPlayers}
                           </span>
                         </span>
-                        {room.mode === 'ctf' && room.scores && (
+                        {room.areaLabel && (
+                          <span className="text-[#e0a23b]/90">{room.areaLabel}</span>
+                        )}
+                        {(room.mode === 'ctf' || room.mode === 'domination') && room.scores && (
                           <span className="hud-num text-[11px] font-extrabold">
                             <span className="text-[#60a5fa]">{room.scores.alpha}</span>
                             <span className="mx-1 text-[#d6c9aa]/55">:</span>
@@ -307,7 +320,7 @@ export function MultiplayerModal({
                       <button
                         type="button"
                         disabled={isFull || joiningId !== null}
-                        onClick={() => void handleJoin(room.id, room.name, room.mode)}
+                        onClick={() => void handleJoin(room.id, room.name, room.mode, room.mapId)}
                         className="h-8 cursor-pointer border border-[#44d7f5] bg-[#44d7f5] px-4 text-xs font-extrabold tracking-[0.14em] text-[#0e1518] transition-colors hover:bg-[#6ee4fc] disabled:cursor-not-allowed disabled:opacity-45"
                         style={{ borderRadius: '2px' }}
                       >
@@ -330,6 +343,18 @@ export function MultiplayerModal({
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                onClick={() => setNewRoomMode('domination')}
+                className={`cursor-pointer border px-2 py-0.5 text-[9.5px] font-extrabold tracking-[0.08em] ${
+                  newRoomMode === 'domination'
+                    ? 'border-[#e0a23b] bg-[#2d2211] text-[#f5c05a]'
+                    : 'border-[#d6c9aa]/25 bg-[#111518] text-[#d6c9aa]/65'
+                }`}
+                style={{ borderRadius: '2px' }}
+              >
+                ЗАХВАТ ТОЧЕК (РУБЕЖ)
+              </button>
+              <button
+                type="button"
                 onClick={() => setNewRoomMode('ctf')}
                 className={`cursor-pointer border px-2 py-0.5 text-[9.5px] font-extrabold tracking-[0.08em] ${
                   newRoomMode === 'ctf'
@@ -338,7 +363,7 @@ export function MultiplayerModal({
                 }`}
                 style={{ borderRadius: '2px' }}
               >
-                ЗАХВАТ ФЛАГА (2 КОМАНДЫ)
+                ФЛАГ (ЗАРЯ)
               </button>
               <button
                 type="button"
@@ -350,7 +375,7 @@ export function MultiplayerModal({
                 }`}
                 style={{ borderRadius: '2px' }}
               >
-                КАЖДЫЙ ЗА СЕБЯ
+                FFA
               </button>
             </div>
           </div>

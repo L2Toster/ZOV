@@ -1,6 +1,9 @@
 import type {
   CtfEvent,
   CtfHudState,
+  DominationEvent,
+  DominationHudState,
+  MapId,
   MultiplayerDamageEvent,
   MultiplayerPlayerState,
   MultiplayerRoomMode,
@@ -16,6 +19,7 @@ export interface JoinRoomParams {
   roomId: string;
   roomName?: string;
   mode?: MultiplayerRoomMode;
+  mapId?: MapId;
   preferredTeam?: TeamId;
   playerName: string;
   classId: OperatorClassId;
@@ -27,10 +31,12 @@ export interface WelcomePayload {
   roomId: string;
   roomName: string;
   mode: MultiplayerRoomMode;
+  mapId: MapId;
   player: MultiplayerPlayerState;
   players: MultiplayerPlayerState[];
   vehicles: MultiplayerVehicleState[];
   ctf: CtfHudState | null;
+  domination: DominationHudState | null;
 }
 
 export interface MultiplayerClientHandlers {
@@ -46,6 +52,8 @@ export interface MultiplayerClientHandlers {
   onPlayerRespawned?: (player: MultiplayerPlayerState) => void;
   onCtfState?: (ctf: CtfHudState) => void;
   onCtfEvent?: (ev: CtfEvent) => void;
+  onDominationState?: (domination: DominationHudState) => void;
+  onDominationEvent?: (ev: DominationEvent) => void;
   onStatusChange?: (status: 'disconnected' | 'connecting' | 'connected') => void;
 }
 
@@ -108,6 +116,7 @@ export class MultiplayerClient {
             roomId: params.roomId,
             roomName: params.roomName,
             mode: params.mode,
+            mapId: params.mapId,
             preferredTeam: params.preferredTeam,
             playerName: params.playerName,
             classId: params.classId,
@@ -137,15 +146,20 @@ export class MultiplayerClient {
 
         if (type === 'welcome') {
           window.clearTimeout(timeoutId);
+          const mode: MultiplayerRoomMode =
+            msg.mode === 'domination' ? 'domination' : msg.mode === 'ffa' ? 'ffa' : 'ctf';
+          const mapId: MapId = msg.mapId === 'rubezh' ? 'rubezh' : msg.mapId === 'zarya' ? 'zarya' : mode === 'domination' ? 'rubezh' : 'zarya';
           const payload: WelcomePayload = {
             playerId: String(msg.playerId),
             roomId: String(msg.roomId),
             roomName: String(msg.roomName),
-            mode: msg.mode === 'ffa' ? 'ffa' : 'ctf',
+            mode,
+            mapId,
             player: msg.player as MultiplayerPlayerState,
             players: Array.isArray(msg.players) ? (msg.players as MultiplayerPlayerState[]) : [],
             vehicles: Array.isArray(msg.vehicles) ? (msg.vehicles as MultiplayerVehicleState[]) : [],
             ctf: (msg.ctf as CtfHudState | null) ?? null,
+            domination: (msg.domination as DominationHudState | null) ?? null,
           };
           const isReconnect = this.connectedOnce;
           this.connectedOnce = true;
@@ -203,6 +217,7 @@ export class MultiplayerClient {
             roomId: params.roomId,
             roomName: params.roomName,
             mode: params.mode,
+            mapId: params.mapId,
             preferredTeam: params.preferredTeam,
             playerName: params.playerName,
             classId: params.classId,
@@ -218,16 +233,21 @@ export class MultiplayerClient {
           const type = typeof msg.type === 'string' ? msg.type : '';
           if (type === 'welcome') {
             this.handlers.onStatusChange?.('connected');
+            const mode: MultiplayerRoomMode =
+              msg.mode === 'domination' ? 'domination' : msg.mode === 'ffa' ? 'ffa' : 'ctf';
+            const mapId: MapId = msg.mapId === 'rubezh' ? 'rubezh' : msg.mapId === 'zarya' ? 'zarya' : mode === 'domination' ? 'rubezh' : 'zarya';
             this.handlers.onWelcome?.(
               {
                 playerId: String(msg.playerId),
                 roomId: String(msg.roomId),
                 roomName: String(msg.roomName),
-                mode: msg.mode === 'ffa' ? 'ffa' : 'ctf',
+                mode,
+                mapId,
                 player: msg.player as MultiplayerPlayerState,
                 players: Array.isArray(msg.players) ? (msg.players as MultiplayerPlayerState[]) : [],
                 vehicles: Array.isArray(msg.vehicles) ? (msg.vehicles as MultiplayerVehicleState[]) : [],
                 ctf: (msg.ctf as CtfHudState | null) ?? null,
+                domination: (msg.domination as DominationHudState | null) ?? null,
               },
               true
             );
@@ -280,6 +300,10 @@ export class MultiplayerClient {
       this.handlers.onCtfState?.(msg.ctf as CtfHudState);
     } else if (type === 'ctf:event' && msg.event) {
       this.handlers.onCtfEvent?.(msg.event as CtfEvent);
+    } else if (type === 'domination:state' && msg.domination) {
+      this.handlers.onDominationState?.(msg.domination as DominationHudState);
+    } else if (type === 'domination:event' && msg.event) {
+      this.handlers.onDominationEvent?.(msg.event as DominationEvent);
     }
   }
 

@@ -1,3 +1,4 @@
+import { RUBEZH_COLLIDERS, RUBEZH_ROADS } from '../game/largeMapData';
 import type { HudSnapshot } from '../game/types';
 import { FLAG_BASES, MAP_COLLIDERS } from '../game/worldData';
 
@@ -6,11 +7,13 @@ interface MinimapProps {
 }
 
 const SIZE = 128;
-const VIEW_RANGE = 62; // meters radius shown on expanded sector minimap
 
 export function Minimap({ hud }: MinimapProps) {
+  const isRubezh = hud.mapId === 'rubezh';
+  const viewRange = isRubezh ? 195 : 62;
+  const colliders = isRubezh ? RUBEZH_COLLIDERS : MAP_COLLIDERS;
   const half = SIZE / 2;
-  const scale = half / VIEW_RANGE;
+  const scale = half / viewRange;
 
   const toMap = (wx: number, wz: number) => {
     const dx = wx - hud.playerX;
@@ -49,8 +52,26 @@ export function Minimap({ hud }: MinimapProps) {
         <line x1="0" y1={half} x2={SIZE} y2={half} stroke="rgba(214,201,170,0.08)" strokeWidth="1" />
 
         <g clipPath="url(#minimap-clip)">
+          {/* Road network on Полигон «Рубеж» */}
+          {isRubezh &&
+            RUBEZH_ROADS.map((rd) => {
+              const a = toMap(rd.x1, rd.z1);
+              const b = toMap(rd.x2, rd.z2);
+              return (
+                <line
+                  key={rd.id}
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke={rd.surface === 'asphalt' ? 'rgba(90,98,104,0.75)' : 'rgba(130,115,92,0.52)'}
+                  strokeWidth={rd.surface === 'asphalt' ? 3.2 : 2.0}
+                />
+              );
+            })}
+
           {/* Real level geometry projected relative to player */}
-          {MAP_COLLIDERS.map((c) => {
+          {colliders.map((c) => {
             if (c.kind === 'rock') return null;
             const p1 = toMap(c.minX, c.minZ);
             const p2 = toMap(c.maxX, c.minZ);
@@ -213,6 +234,33 @@ export function Minimap({ hud }: MinimapProps) {
             );
           })()}
 
+          {/* Domination Control Points (A-E) */}
+          {hud.dominationState?.points.map((pt) => {
+            const mp = toMap(pt.x, pt.z);
+            const col = pt.contested
+              ? '#f59e0b'
+              : pt.owner === 'alpha'
+              ? '#3b82f6'
+              : pt.owner === 'bravo'
+              ? '#ef4444'
+              : '#cbd5e1';
+            return (
+              <g key={pt.id}>
+                <circle cx={mp.x} cy={mp.y} r="7.5" fill="rgba(12,16,19,0.78)" stroke={col} strokeWidth="1.4" />
+                <text
+                  x={mp.x}
+                  y={mp.y + 3}
+                  textAnchor="middle"
+                  fill="#f8f4ec"
+                  fontSize="8"
+                  fontWeight="800"
+                >
+                  {pt.label}
+                </text>
+              </g>
+            );
+          })}
+
           {/* Remote multiplayer operators */}
           {hud.remotePlayerBlips.map((rp) => {
             const pt = toMap(rp.x, rp.z);
@@ -230,7 +278,7 @@ export function Minimap({ hud }: MinimapProps) {
               );
             }
             const blipColor =
-              hud.multiplayerModeKind === 'ctf'
+              hud.multiplayerModeKind === 'ctf' || hud.multiplayerModeKind === 'domination'
                 ? rp.team === 'alpha'
                   ? '#3b82f6'
                   : '#ef4444'

@@ -279,3 +279,51 @@ test('RPG shot relays clamped velocity and wall blocks authoritative explosion s
   assert.ok(open.events.some((e) => e.targetPlayerId === 'p2' && e.damage > 0), 'unobstructed explosion should still hurt target');
 });
 
+test('arena-rubezh defaults to 16-player domination with 12 vehicles, wide bounds, and live ticket/capture ticks', () => {
+  const mgr = new MultiplayerRoomManager();
+  const rooms = mgr.listRooms();
+  const rubezhRoom = rooms.find((r) => r.id === 'arena-rubezh');
+  assert.ok(rubezhRoom, 'Expected default arena-rubezh room');
+  assert.equal(rubezhRoom.mode, 'domination');
+  assert.equal(rubezhRoom.mapId, 'rubezh');
+  assert.equal(rubezhRoom.maxPlayers, 16);
+  assert.equal(rubezhRoom.areaLabel, '417 867 м²');
+
+  const j1 = mgr.joinRoom({ roomId: 'arena-rubezh', playerId: 'p1', playerName: 'Альфа-1', preferredTeam: 'alpha' });
+  assert.equal(j1.ok, true);
+  if (j1.ok) {
+    assert.equal(j1.mapId, 'rubezh');
+    assert.equal(j1.mode, 'domination');
+    assert.equal(j1.vehicles.length, 12);
+    assert.ok(j1.domination, 'Expected initial domination snapshot');
+    assert.equal(j1.domination.points.length, 5);
+  }
+
+  // Far-field coordinates > 120m must remain valid on Rubezh
+  const moved = mgr.updatePlayerState('arena-rubezh', 'p1', { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, 1000);
+  assert.ok(moved);
+  assert.equal(moved.player.x, 0);
+  assert.equal(moved.player.z, 0);
+
+  // Move to outer corner (>280m) and verify not shrunk to Zarya's 86m radius
+  const corner = mgr.updatePlayerState('arena-rubezh', 'p1', { x: 260, y: 0, z: 260, yaw: 0, pitch: 0 }, 1100);
+  assert.ok(corner);
+  assert.equal(corner.player.x, 260);
+  assert.equal(corner.player.z, 260);
+
+  // Move back onto neutral central point C (0, 0) and tick domination until Alpha captures it
+  mgr.updatePlayerState('arena-rubezh', 'p1', { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, 1200);
+  let capturedC = false;
+  for (let i = 1; i <= 15; i++) {
+    const tick = mgr.tickDomination(1200 + i * 750);
+    if (tick.events.some((ev) => ev.event.kind === 'captured' && ev.event.pointLabel === 'C' && ev.event.team === 'alpha')) {
+      capturedC = true;
+    }
+  }
+  assert.equal(capturedC, true, 'Alpha player standing on C should capture it on server tick');
+  const snap = mgr.getRoomSnapshot('arena-rubezh');
+  assert.ok(snap?.domination);
+  assert.ok(snap.domination.tickets.bravo < 500, 'Bravo tickets should bleed once Alpha holds more points');
+});
+
+

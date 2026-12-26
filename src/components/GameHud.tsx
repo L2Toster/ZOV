@@ -63,6 +63,61 @@ export function GameHud({
         />
       )}
 
+      {/* Top-center Domination Control Points & Tickets Bar */}
+      {hud.dominationState && (
+        <div
+          className="pointer-events-none fixed left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 border border-[#d6c9aa]/35 bg-[#121619]/88 px-3 py-1.5"
+          style={{ borderRadius: '2px', boxShadow: '0 6px 20px rgba(0,0,0,0.48)' }}
+        >
+          <div className="flex min-w-[66px] items-baseline gap-1.5">
+            <span className="hud-label text-[9px] font-extrabold tracking-[0.14em] text-[#60a5fa]">АЛЬФА</span>
+            <span className="hud-num text-lg font-extrabold text-[#dbeafe]">{hud.dominationState.tickets.alpha}</span>
+          </div>
+          <div className="flex items-center gap-1.5 border-x border-[#d6c9aa]/20 px-2.5">
+            {hud.dominationState.points.map((pt) => {
+              const borderCol =
+                pt.contested
+                  ? '#f59e0b'
+                  : pt.owner === 'alpha'
+                  ? '#3b82f6'
+                  : pt.owner === 'bravo'
+                  ? '#ef4444'
+                  : 'rgba(214,201,170,0.45)';
+              const bgCol =
+                pt.contested
+                  ? 'rgba(180,105,18,0.4)'
+                  : pt.owner === 'alpha'
+                  ? 'rgba(30,64,138,0.65)'
+                  : pt.owner === 'bravo'
+                  ? 'rgba(138,30,30,0.65)'
+                  : 'rgba(26,31,34,0.85)';
+              return (
+                <div
+                  key={pt.id}
+                  className="relative flex h-7 w-7 items-center justify-center overflow-hidden border text-[11px] font-extrabold text-[#f5f0e4]"
+                  style={{ borderColor: borderCol, backgroundColor: bgCol, borderRadius: '2px' }}
+                >
+                  {pt.label}
+                  {Math.abs(pt.progress) > 2 && Math.abs(pt.progress) < 99.5 && (
+                    <div
+                      className="absolute bottom-0 left-0 h-[3px]"
+                      style={{
+                        width: `${Math.abs(pt.progress)}%`,
+                        backgroundColor: pt.progress > 0 ? '#60a5fa' : '#f87171',
+                      }}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex min-w-[66px] items-baseline justify-end gap-1.5">
+            <span className="hud-num text-lg font-extrabold text-[#fee2e2]">{hud.dominationState.tickets.bravo}</span>
+            <span className="hud-label text-[9px] font-extrabold tracking-[0.14em] text-[#f87171]">БРАВО</span>
+          </div>
+        </div>
+      )}
+
       {/* Tactical Sniper Optical Scope Overlay (no backdrop-filter) */}
       {sniperScoped && (
         <div
@@ -228,21 +283,23 @@ export function GameHud({
         </div>
       )}
 
-      {/* Wave / CTF Banner */}
+      {/* Wave / CTF / Domination Banner */}
       {hud.waveBannerText && !hud.bossActive && (
         <div
-          className={`fixed left-1/2 z-20 max-w-[38vw] -translate-x-1/2 border-y border-[#e0a23b]/75 bg-[#14181a]/88 px-6 py-1.5 text-center ${
-            hud.multiplayer && hud.multiplayerModeKind === 'ctf' && hud.ctfState ? 'top-16' : 'top-5'
+          className={`fixed left-1/2 z-20 max-w-[58vw] -translate-x-1/2 border-y border-[#e0a23b]/75 bg-[#14181a]/88 px-6 py-1.5 text-center ${
+            hud.dominationState || (hud.multiplayer && hud.multiplayerModeKind === 'ctf' && hud.ctfState)
+              ? 'top-[68px]'
+              : 'top-5'
           }`}
         >
-          <div className="hud-label truncate text-base font-extrabold tracking-[0.2em] text-[#f0ebe0] md:text-lg">
+          <div className="hud-label truncate text-sm font-extrabold tracking-[0.18em] text-[#f0ebe0] md:text-base">
             {hud.waveBannerText}
           </div>
         </div>
       )}
 
-      {/* Center-screen Multiplayer Respawn Countdown Overlay */}
-      {hud.multiplayer && hud.respawnRemaining > 0 && (
+      {/* Center-screen Respawn Countdown Overlay (Multiplayer & Solo Domination) */}
+      {hud.respawnRemaining > 0 && (
         <div className="fixed left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 border-2 border-[#e04836] bg-[#14181a]/92 px-8 py-4 text-center">
           <div className="hud-label text-[11px] font-extrabold tracking-[0.2em] text-[#e04836]">
             ВЫБЫЛ ИЗ СТРОЯ
@@ -296,6 +353,23 @@ export function GameHud({
                   <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ПРОТИВНИКИ</div>
                   <div className="hud-num text-2xl font-extrabold leading-none text-[#e85540]">
                     {hud.enemiesRemaining}
+                  </div>
+                </div>
+              </div>
+            ) : hud.dominationState ? (
+              <div className="flex items-baseline gap-2.5 border-l-2 border-[#60a5fa] bg-[#14181a]/75 px-3 py-1">
+                <div>
+                  <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">ТОЧКИ</div>
+                  <div className="hud-num text-2xl font-extrabold leading-none text-[#f0ebe0]">
+                    {hud.dominationState.points.filter((p) => p.owner === 'alpha').length}
+                    <span className="text-sm text-[#d6c9aa]/70">/{hud.dominationState.points.length}</span>
+                  </div>
+                </div>
+                <div className="h-6 w-px bg-[#d6c9aa]/25" />
+                <div>
+                  <div className="hud-label text-[10px] font-bold text-[#d6c9aa]/80">БРАВО</div>
+                  <div className="hud-num text-2xl font-extrabold leading-none text-[#f87171]">
+                    {hud.dominationState.points.filter((p) => p.owner === 'bravo').length}
                   </div>
                 </div>
               </div>
@@ -607,11 +681,50 @@ export function GameHud({
         </div>
       )}
 
+      {/* Active Control Point Capture Progress */}
+      {hud.activeControlPoint && (
+        <div
+          className="fixed bottom-28 left-1/2 z-20 w-[260px] -translate-x-1/2 border border-[#d6c9aa]/40 bg-[#121619]/90 px-3.5 py-2"
+          style={{ borderRadius: '2px' }}
+        >
+          <div className="flex items-center justify-between text-[10px] font-extrabold tracking-[0.12em]">
+            <span className="text-[#f0ebe0]">
+              ТОЧКА {hud.activeControlPoint.label} · {hud.activeControlPoint.name}
+            </span>
+            <span
+              className={
+                hud.activeControlPoint.contested
+                  ? 'text-[#fbbf24]'
+                  : hud.activeControlPoint.owner === 'alpha'
+                  ? 'text-[#60a5fa]'
+                  : hud.activeControlPoint.owner === 'bravo'
+                  ? 'text-[#f87171]'
+                  : 'text-[#d6c9aa]'
+              }
+            >
+              {hud.activeControlPoint.contested
+                ? 'ОСПАРИВАЕТСЯ'
+                : `${Math.round(Math.abs(hud.activeControlPoint.progress))}%`}
+            </span>
+          </div>
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden bg-[#262b2f]">
+            <div
+              className="h-full transition-all duration-100"
+              style={{
+                width: `${Math.min(100, Math.abs(hud.activeControlPoint.progress))}%`,
+                backgroundColor:
+                  hud.activeControlPoint.progress >= 0 ? '#3b82f6' : '#ef4444',
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Subtle bottom-center aim cue only while pointer isn't locked */}
       {!hud.pointerLocked && !hud.nearbyWeaponPrompt && !hud.nearbyVehiclePrompt && !hud.inVehicle && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2">
           <p className="hud-label text-[10px] font-semibold text-[#ebe5d8]/75">
-            Клик для захвата мыши · 2×Shift Супер-спринт · V Вид 1/3 · E Сесть / Подобрать · Shift+C Подкат
+            Клик для захвата мыши · Q/E Наклон · 2×Shift Супер-спринт · V Вид 1/3 · E Сесть / Подобрать · Shift+C Подкат
           </p>
         </div>
       )}

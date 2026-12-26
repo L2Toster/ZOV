@@ -12,13 +12,60 @@ export type OperatorClassId = 'assault' | 'sniper' | 'engineer' | 'scout';
 
 export type PerkId = 'fast_reload' | 'heavy_armor' | 'adrenaline' | 'precision';
 
-export type VehicleId = 'suv' | 'hatchback';
+export type MapId = 'zarya' | 'rubezh';
+
+export type VehicleId = 'suv' | 'hatchback' | 'jeep' | 'pickup' | 'truck';
 
 export type TeamId = 'alpha' | 'bravo';
 
-export type MultiplayerRoomMode = 'ctf' | 'ffa';
+export type MultiplayerRoomMode = 'ctf' | 'ffa' | 'domination';
 
 export type FlagStatus = 'at_base' | 'carried' | 'dropped';
+
+export type SurfaceType = 'asphalt' | 'gravel' | 'grass' | 'dirt' | 'metal' | 'wood';
+
+export interface ControlPointDef {
+  id: string;
+  label: string;
+  name: string;
+  x: number;
+  z: number;
+  radius: number;
+  initialOwner: TeamId | null;
+}
+
+export interface ControlPointState {
+  id: string;
+  label: string;
+  name: string;
+  x: number;
+  z: number;
+  radius: number;
+  owner: TeamId | null;
+  progress: number; // -100 (bravo) .. 0 (neutral) .. +100 (alpha)
+  contested: boolean;
+  capturingTeam: TeamId | null;
+  alphaCount: number;
+  bravoCount: number;
+}
+
+export interface DominationHudState {
+  tickets: { alpha: number; bravo: number };
+  maxTickets: number;
+  points: ControlPointState[];
+  winnerTeam: TeamId | null;
+  resetAt: number;
+}
+
+export interface DominationEvent {
+  kind: 'captured' | 'neutralized' | 'victory';
+  pointId: string;
+  pointLabel: string;
+  pointName: string;
+  team: TeamId | null;
+  tickets: { alpha: number; bravo: number };
+  winnerTeam: TeamId | null;
+}
 
 export interface MultiplayerFlagState {
   team: TeamId;
@@ -207,6 +254,8 @@ export interface MultiplayerRoomSummary {
   id: string;
   name: string;
   mode: MultiplayerRoomMode;
+  mapId?: MapId;
+  areaLabel?: string;
   playerCount: number;
   maxPlayers: number;
   isDefault: boolean;
@@ -292,6 +341,7 @@ export interface KillFeedEntry {
 
 export interface HudSnapshot {
   phase: GamePhase;
+  mapId: MapId;
   multiplayer: boolean;
   multiplayerRoomId: string;
   multiplayerRoomName: string;
@@ -299,6 +349,8 @@ export interface HudSnapshot {
   playerTeam: TeamId | null;
   carryingEnemyFlag: boolean;
   ctfState: CtfHudState | null;
+  dominationState: DominationHudState | null;
+  activeControlPoint: ControlPointState | null;
   multiplayerPlayers: MultiplayerScoreRow[];
   respawnRemaining: number;
   hp: number;

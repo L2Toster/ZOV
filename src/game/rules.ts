@@ -1,5 +1,6 @@
-import type { AABB, LoadoutConfig, Vec3, WaveConfig } from './types';
+import type { AABB, ControlPointState, DominationEvent, LoadoutConfig, MapId, TeamId, Vec3, WaveConfig } from './types';
 import { OPERATOR_CLASSES, PLAYABLE_RADIUS, TOTAL_WAVES } from './worldData.ts';
+import { groundHeightAtRubezh, RUBEZH_HALF_SIZE } from './largeMapData.ts';
 
 /**
  * Deterministic terrain elevation. Flat (0) inside the expanded base & perimeter
@@ -23,6 +24,165 @@ export function groundHeightAt(x: number, z: number): number {
   const southRoadGap = z > 58 ? Math.exp(-Math.pow(x / 24, 2)) * 0.55 : 0;
 
   return Math.max(0, smooth * (baseBowl + ridge * 0.55 + 8.5) * (1 - southRoadGap));
+}
+
+export function groundHeightAtForMap(x: number, z: number, mapId: MapId): number {
+  return mapId === 'rubezh' ? groundHeightAtRubezh(x, z) : groundHeightAt(x, z);
+}
+
+/**
+ * Clamps an actor or vehicle inside either circular Zarya bounds or square Rubezh bounds.
+ */
+export function clampToMapBounds(x: number, z: number, mapId: MapId): { x: number; z: number; clamped: boolean } {
+  if (mapId === 'rubezh') {
+    const limit = RUBEZH_HALF_SIZE - 1.5;
+    const cx = Math.max(-limit, Math.min(limit, x));
+    const cz = Math.max(-limit, Math.min(limit, z));
+    return { x: cx, z: cz, clamped: cx !== x || cz !== z };
+  }
+  const dist = Math.hypot(x, z);
+  if (dist > PLAYABLE_RADIUS) {
+    const s = PLAYABLE_RADIUS / dist;
+    return { x: x * s, z: z * s, clamped: true };
+  }
+  return { x, z, clamped: false };
+}
+
+export interface DominationOccupant {
+  team: TeamId;
+  x: number;
+  z: number;
+  alive: boolean;
+}
+
+/**
+ * Pure simulation step for Control Points ("Захват точек").
+ * Progress runs from -100 (Bravo) through 0 (Neutral) to +100 (Alpha).
+ * Holding more points drains enemy tickets proportionally.
+ */
+export function stepDominationPoints(
+  points: ControlPointState[],
+  tickets: { alpha: number; bravo: number },
+  occupants: DominationOccupant[],
+  dtSeconds: number
+): { changed: boolean; events: DominationEvent[]; capturedPointIds: string[]; ticketDrain: number } {
+  const dt = Math.max(0, Math.min(2, dtSeconds));
+  const events: DominationEvent[] = [];
+  const capturedPointIds: string[] = [];
+  let changed = false;
+  let alphaOwned = 0;
+  let bravoOwned = 0;
+
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    let aCnt = 0;
+    let bCnt = 0;
+    for (let j = 0; j < occupants.length; j++) {
+      const occ = occupants[j];
+      if (!occ.alive) continue;
+      if (Math.hypot(occ.x - pt.x, occ.z - pt.z) <= pt.radius) {
+        if (occ.team === 'alpha') aCnt++;
+        else bCnt++;
+      }
+    }
+
+    if (pt.alphaCount !== aCnt || pt.bravoCount !== bCnt) {
+      pt.alphaCount = aCnt;
+      pt.bravoCount = bCnt;
+      changed = true;
+    }
+
+    const contested = aCnt > 0 && bCnt > 0;
+    if (pt.contested !== contested) {
+      pt.contested = contested;
+      changed = true;
+    }
+
+    if (!contested && (aCnt > 0 || bCnt > 0)) {
+      const adv = aCnt - bCnt; // + for alpha, - for bravo
+      const rate = (12 + Math.min(4, Math.abs(adv) - 1) * 5) * Math.sign(adv); // ~8.3s solo cap
+      const nextProg = Math.max(-100, Math.min(100, pt.progress + rate * dt));
+      if (Math.abs(nextProg - pt.progress) > 0.01) {
+        const prevOwner = pt.owner;
+        pt.progress = nextProg;
+        pt.capturingTeam = adv > 0 ? 'alpha' : 'bravo';
+        changed = true;
+
+        // Neutralization check
+        if (prevOwner === 'alpha' && pt.progress <= 0) {
+          pt.owner = null;
+          events.push({
+            kind: 'neutralized',
+            pointId: pt.id,
+            pointLabel: pt.label,
+            pointName: pt.name,
+            team: null,
+            tickets: { ...tickets },
+            winnerTeam: null,
+          });
+        } else if (prevOwner === 'bravo' && pt.progress >= 0) {
+          pt.owner = null;
+          events.push({
+            kind: 'neutralized',
+            pointId: pt.id,
+            pointLabel: pt.label,
+            pointName: pt.name,
+            team: null,
+            tickets: { ...tickets },
+            winnerTeam: null,
+          });
+        }
+
+        // Capture completion check
+        if (pt.progress >= 100 && pt.owner !== 'alpha') {
+          pt.owner = 'alpha';
+          capturedPointIds.push(pt.id);
+          events.push({
+            kind: 'captured',
+            pointId: pt.id,
+            pointLabel: pt.label,
+            pointName: pt.name,
+            team: 'alpha',
+            tickets: { ...tickets },
+            winnerTeam: null,
+          });
+        } else if (pt.progress <= -100 && pt.owner !== 'bravo') {
+          pt.owner = 'bravo';
+          capturedPointIds.push(pt.id);
+          events.push({
+            kind: 'captured',
+            pointId: pt.id,
+            pointLabel: pt.label,
+            pointName: pt.name,
+            team: 'bravo',
+            tickets: { ...tickets },
+            winnerTeam: null,
+          });
+        }
+      }
+    } else if (pt.capturingTeam !== null) {
+      pt.capturingTeam = null;
+      changed = true;
+    }
+
+    if (pt.owner === 'alpha') alphaOwned++;
+    else if (pt.owner === 'bravo') bravoOwned++;
+  }
+
+  let ticketDrain = 0;
+  if (alphaOwned > bravoOwned) {
+    const drain = (alphaOwned - bravoOwned) * 1.15 * dt;
+    tickets.bravo = Math.max(0, tickets.bravo - drain);
+    ticketDrain = drain;
+    changed = true;
+  } else if (bravoOwned > alphaOwned) {
+    const drain = (bravoOwned - alphaOwned) * 1.15 * dt;
+    tickets.alpha = Math.max(0, tickets.alpha - drain);
+    ticketDrain = drain;
+    changed = true;
+  }
+
+  return { changed, events, capturedPointIds, ticketDrain };
 }
 
 export interface ClassComputedStats {
@@ -340,9 +500,10 @@ export function supportHeightAt(
   z: number,
   radius: number,
   feetY: number,
-  colliders: AABB[]
+  colliders: AABB[],
+  mapId: MapId = 'zarya'
 ): number {
-  let maxSupport = groundHeightAt(x, z);
+  let maxSupport = groundHeightAtForMap(x, z, mapId);
   const stepTol = 0.25;
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];

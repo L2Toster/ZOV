@@ -38,9 +38,19 @@ import {
   type WeaponViewmodel,
 } from './models';
 import { MultiplayerClient, type WelcomePayload } from './multiplayerClient';
+import { buildRubezhMap, type LargeMapRig } from './largeMapBuilder';
+import {
+  getRubezhSurfaceAt,
+  RUBEZH_COLLIDERS,
+  RUBEZH_CONTROL_POINTS,
+  RUBEZH_MAX_TICKETS,
+  RUBEZH_TEAM_SPAWNS,
+  RUBEZH_VEHICLE_DEFS,
+} from './largeMapData';
 import {
   canSprint,
   canStartSlide,
+  clampToMapBounds,
   computeClassStats,
   computeExplosionDamage,
   computeHitDamage,
@@ -50,6 +60,7 @@ import {
   detectShiftDoubleTap,
   getWaveConfig,
   groundHeightAt,
+  groundHeightAtForMap,
   hasLineOfSight,
   isExplosionBlocked,
   rayIntersectAABB,
@@ -58,6 +69,7 @@ import {
   resolveVehicleCollisions,
   SLIDE_COOLDOWN,
   SLIDE_DURATION,
+  stepDominationPoints,
   stepVehicleKinematics,
   supportHeightAt,
   vehicleSupportHeightAt,
@@ -72,20 +84,26 @@ import {
 } from './humanoidAnim';
 import { createTextureBundle, type TextureBundle } from './textures';
 import type {
+  AABB,
   CameraMode,
+  ControlPointState,
   CtfHudState,
+  DominationEvent,
+  DominationHudState,
   EnemyArchetype,
   EnemyState,
   GamePhase,
   HudSnapshot,
   KillFeedEntry,
   LoadoutConfig,
+  MapId,
   MultiplayerDamageEvent,
   MultiplayerPlayerState,
   MultiplayerRoomMode,
   MultiplayerScoreRow,
   MultiplayerVehicleState,
   OperatorClassId,
+  SurfaceType,
   TeamId,
   VehicleDef,
   WeaponId,
@@ -100,6 +118,7 @@ import {
   OPERATOR_CLASSES,
   PERK_DEFS,
   PICKUP_DEFS,
+  PLAYABLE_RADIUS,
   PLAYER_CROUCH_HEIGHT,
   PLAYER_EYE_HEIGHT,
   PLAYER_RADIUS,
@@ -349,6 +368,12 @@ export class FpsEngine {
   private totalTime = 0;
 
   // World rigs & atmospheric objects
+  private selectedMapId: MapId = 'rubezh';
+  private activeMapId: MapId = 'zarya';
+  private zaryaGroup = new THREE.Group();
+  private zaryaHitMeshes: THREE.Object3D[] = [];
+  private largeMapRig: LargeMapRig | null = null;
+  private skyMesh!: THREE.Mesh;
   private towerRig!: RadarTowerRig;
   private twoHalfDividerGroup!: THREE.Group;
   private flagRigs!: Record<TeamId, FlagBaseRig>;
@@ -437,6 +462,35 @@ export class FpsEngine {
   private localMpDeaths = 0;
   private localMpScore = 0;
   private ctfState: CtfHudState | null = null;
+  private dominationState: DominationHudState | null = null;
+  private soloDomination = false;
+  private soloDominationBots: Array<{
+    id: string;
+    name: string;
+    team: TeamId;
+    weaponId: WeaponId;
+    rig: RemotePlayerRig;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    aimPitch: number;
+    hp: number;
+    maxHp: number;
+    alive: boolean;
+    respawnTimer: number;
+    goalPointIdx: number;
+    stridePhase: number;
+    footstepAccum: number;
+    fireCooldown: number;
+    recoilKick: number;
+    fireStanceTimer: number;
+    moveSpeed: number;
+    strafeAngle: number;
+    idleSeed: number;
+    hitFlashTimer: number;
+  }> = [];
+  private readonly _domBotHitMap = new Map<THREE.Object3D, { botId: string; isHead: boolean }>();
   private remotePlayers = new Map<string, RemotePlayerEntity>();
   private mpClient!: MultiplayerClient;
 
@@ -494,6 +548,7 @@ export class FpsEngine {
   private equipAnim = 0;
   private fireCooldown = 0;
   private reloadTimer = 0;
+  private pendingAutoReloadTimer = 0;
   private muzzleTimer = 0;
   private recoilKick = 0;
   private recoilClimb = 0;
@@ -527,6 +582,7 @@ export class FpsEngine {
   private headshots = 0;
   private elapsedSeconds = 0;
   private defeatBeatTimer = 0;
+  private soloRespawnTimer = 0;
   private killFeed: KillFeedEntry[] = [];
   private nextKillId = 1;
   private hudThrottle = 0;
@@ -577,9 +633,17 @@ export class FpsEngine {
     this.tex = createTextureBundle(this.renderer.capabilities.getMaxAnisotropy());
 
     this.buildSkyAndLights();
+    const preZaryaIdx = this.scene.children.length;
     this.buildTerrainAndCompound();
     this.buildAtmosphericDetails();
     this.buildBarrelsAndPickups();
+    const zaryaObjs = this.scene.children.slice(preZaryaIdx);
+    for (const obj of zaryaObjs) {
+      this.scene.remove(obj);
+      this.zaryaGroup.add(obj);
+    }
+    this.scene.add(this.zaryaGroup);
+    this.zaryaHitMeshes = [...this.worldHitMeshes];
     this.buildPools();
     this.buildViewmodels();
 
@@ -593,11 +657,13 @@ export class FpsEngine {
     this.operatorRig.root.visible = false;
     this.scene.add(this.operatorRig.root);
 
-    // Spawn non-military civilian vehicles around the compound
-    this.buildVehicles();
+    // Activate default map («Полигон «Рубеж»» 417 867 m²) & spawn vehicles
+    this.setActiveMap(this.selectedMapId);
 
-    // Spawn 2 allied AI squadmates (СОКОЛ-1, СОКОЛ-2)
-    this.spawnAllies();
+    // Spawn 2 allied AI squadmates only on Zarya waves
+    if (this.activeMapId === 'zarya') {
+      this.spawnAllies();
+    }
 
     this.mpClient = this.createMultiplayerClient();
 
@@ -605,7 +671,9 @@ export class FpsEngine {
       this.renderer.compile(this.scene, this.camera);
     }
 
-    this.spawnWave(1, true);
+    if (this.activeMapId === 'zarya') {
+      this.spawnWave(1, true);
+    }
     this.bindEvents();
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
@@ -622,7 +690,7 @@ export class FpsEngine {
     const sunDir = new THREE.Vector3(-0.56, 0.50, 0.66).normalize();
 
     // Non-glaring alpine daylight sky dome with strictly clamped brightness (<= 0.88) — zero HDR sun blinding!
-    const skyGeo = new THREE.SphereGeometry(420, 48, 28);
+    const skyGeo = new THREE.SphereGeometry(900, 48, 28);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -662,7 +730,8 @@ export class FpsEngine {
         }
       `,
     });
-    this.scene.add(new THREE.Mesh(skyGeo, skyMat));
+    this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    this.scene.add(this.skyMesh);
 
     // Clean alpine blue-slate atmospheric haze
     this.scene.fog = new THREE.FogExp2(0x7c97b3, 0.0026);
@@ -1430,11 +1499,63 @@ export class FpsEngine {
     this.scene.add(rockInst);
   }
 
-  private buildVehicles() {
+  private get activeColliders(): AABB[] {
+    return this.activeMapId === 'rubezh' ? RUBEZH_COLLIDERS : MAP_COLLIDERS;
+  }
+
+  private groundAt(x: number, z: number): number {
+    return groundHeightAtForMap(x, z, this.activeMapId);
+  }
+
+  private surfaceAt(x: number, z: number): SurfaceType {
+    return this.activeMapId === 'rubezh' ? getRubezhSurfaceAt(x, z) : 'asphalt';
+  }
+
+  private createFreshDominationState(): DominationHudState {
+    return {
+      points: RUBEZH_CONTROL_POINTS.map((def): ControlPointState => ({
+        ...def,
+        owner: def.initialOwner,
+        progress: def.initialOwner === 'alpha' ? 100 : def.initialOwner === 'bravo' ? -100 : 0,
+        alphaCount: 0,
+        bravoCount: 0,
+        contested: false,
+        capturingTeam: null,
+      })),
+      tickets: { alpha: RUBEZH_MAX_TICKETS, bravo: RUBEZH_MAX_TICKETS },
+      maxTickets: RUBEZH_MAX_TICKETS,
+      winnerTeam: null,
+      resetAt: 0,
+    };
+  }
+
+  setSelectedMap(mapId: MapId) {
+    this.selectedMapId = mapId;
+    if (this.phase === 'title' && this.activeMapId !== mapId) {
+      this.setActiveMap(mapId);
+      this.emitHud(true);
+    }
+  }
+
+  private clearVehicles() {
+    for (const vh of this.vehicles) {
+      this.scene.remove(vh.rig.group);
+      this.disposeObjectResources(vh.rig.group);
+    }
+    this.vehicles = [];
+    this.activeVehicle = null;
+    this.nearbyVehicle = null;
+    this._vehicleObstacles.length = 0;
+  }
+
+  private rebuildVehiclesForMap(mapId: MapId) {
+    this.clearVehicles();
     const castShadows = !this.isSoftwareGl;
-    for (const vd of VEHICLE_DEFS) {
+    const defs = mapId === 'rubezh' ? RUBEZH_VEHICLE_DEFS : VEHICLE_DEFS;
+    for (const vd of defs) {
       const rig = buildCivilianVehicle(vd, this.tex, castShadows);
-      rig.group.position.set(vd.x, 0, vd.z);
+      const gy = groundHeightAtForMap(vd.x, vd.z, mapId);
+      rig.group.position.set(vd.x, gy, vd.z);
       rig.group.rotation.y = vd.yaw;
       this.scene.add(rig.group);
       this.vehicles.push({
@@ -1457,6 +1578,359 @@ export class FpsEngine {
         suspRoll: 0,
         hitCooldown: 0,
       });
+    }
+    this.syncVehicleObstacles();
+  }
+
+  private setActiveMap(mapId: MapId) {
+    const isRubezh = mapId === 'rubezh';
+    this.activeMapId = mapId;
+    this.zaryaGroup.visible = !isRubezh;
+
+    if (isRubezh) {
+      if (!this.largeMapRig) {
+        this.largeMapRig = buildRubezhMap(this.tex, !this.isSoftwareGl);
+        this.scene.add(this.largeMapRig.group);
+      }
+      this.largeMapRig.group.visible = true;
+      this.worldHitMeshes = this.largeMapRig.hitMeshes;
+      this.camera.far = 1400;
+      this.camera.updateProjectionMatrix();
+      this.scene.fog = new THREE.FogExp2(0xa4bcd4, 0.00105);
+      if (!this.dominationState) this.dominationState = this.createFreshDominationState();
+    } else {
+      if (this.largeMapRig) {
+        this.largeMapRig.group.visible = false;
+      }
+      this.worldHitMeshes = this.zaryaHitMeshes;
+      this.camera.far = 460;
+      this.camera.updateProjectionMatrix();
+      this.scene.fog = new THREE.FogExp2(0x7c97b3, 0.0026);
+    }
+
+    this.rebuildVehiclesForMap(mapId);
+  }
+
+  private clearSoloDominationBots() {
+    for (const b of this.soloDominationBots) {
+      this.scene.remove(b.rig.root);
+      const sm = b.rig.badgeSprite.material as THREE.SpriteMaterial;
+      sm.map?.dispose();
+      sm.dispose();
+      this.disposeObjectResources(b.rig.root);
+    }
+    this.soloDominationBots = [];
+    this._domBotHitMap.clear();
+  }
+
+  private spawnSoloDominationBots() {
+    this.clearSoloDominationBots();
+    const alphaNames = ['СОКОЛ-1', 'СОКОЛ-2', 'БАРС-3', 'КЕДР-4', 'ВОЛГА-5'];
+    const bravoNames = ['ЯСТРЕБ-1', 'ВОРОН-2', 'ГРОЗА-3', 'ШКВАЛ-4', 'КОБРА-5', 'ТИТАН-6', 'ФАНТОМ-7'];
+    const weapons: WeaponId[] = ['rifle', 'smg', 'rifle', 'sniper', 'shotgun', 'rifle', 'smg'];
+
+    const spawnTeam = (team: TeamId, names: string[]) => {
+      const spawns = RUBEZH_TEAM_SPAWNS[team];
+      names.forEach((name, idx) => {
+        const sp = spawns[idx % spawns.length];
+        const sx = sp.x + (idx - 2) * 3.2;
+        const sz = sp.z + (team === 'alpha' ? -8 : 8) + (idx % 2) * 3;
+        const sy = this.groundAt(sx, sz);
+        const wId = weapons[idx % weapons.length];
+        const cls = OPERATOR_CLASSES[wId === 'sniper' ? 'sniper' : wId === 'smg' ? 'scout' : 'assault'];
+        const maxHp = 105;
+        const rig = buildRemotePlayerRig(this.tex, cls, !this.isSoftwareGl, name, maxHp, maxHp);
+        setOperatorTeamColor(rig, team, TEAM_COLORS[team].hex);
+        rig.setWeaponVariant(wId);
+        rig.updateBadge(name, maxHp, maxHp, TEAM_COLORS[team].hex);
+        rig.root.position.set(sx, sy, sz);
+        rig.root.rotation.y = sp.yaw;
+        this.scene.add(rig.root);
+        this.soloDominationBots.push({
+          id: `${team}-bot-${idx}`,
+          name,
+          team,
+          weaponId: wId,
+          rig,
+          x: sx,
+          y: sy,
+          z: sz,
+          yaw: sp.yaw,
+          aimPitch: 0,
+          hp: maxHp,
+          maxHp,
+          alive: true,
+          respawnTimer: 0,
+          goalPointIdx: (idx + (team === 'alpha' ? 1 : 2)) % RUBEZH_CONTROL_POINTS.length,
+          stridePhase: Math.random() * 6,
+          footstepAccum: 0,
+          fireCooldown: 0.4 + Math.random() * 0.6,
+          recoilKick: 0,
+          fireStanceTimer: 0,
+          moveSpeed: 0,
+          strafeAngle: 0,
+          idleSeed: Math.random() * 10,
+          hitFlashTimer: 0,
+        });
+      });
+    };
+
+    spawnTeam('alpha', alphaNames);
+    spawnTeam('bravo', bravoNames);
+  }
+
+  private handleDominationEvent(ev: DominationEvent) {
+    const friendly = ev.team !== null && ev.team === (this.localPlayerTeam ?? 'alpha');
+    if (ev.kind === 'captured') {
+      this.waveBannerText = `ТОЧКА ${ev.pointLabel} (${ev.pointName}) — ${ev.team === 'alpha' ? 'АЛЬФА' : 'БРАВО'}`;
+      this.waveBannerTimer = 2.4;
+      this.audio.playCaptureChime(friendly);
+      this.pushKillFeed(`ЗАХВАТ ${ev.pointLabel} · ${ev.team === 'alpha' ? 'АЛЬФА' : 'БРАВО'}`, false, false, friendly);
+    } else if (ev.kind === 'neutralized') {
+      this.waveBannerText = `ТОЧКА ${ev.pointLabel} НЕЙТРАЛИЗОВАНА`;
+      this.waveBannerTimer = 1.8;
+    } else if (ev.kind === 'victory') {
+      const winName = ev.winnerTeam === 'alpha' ? 'АЛЬФА' : 'БРАВО';
+      this.waveBannerText = `ПОБЕДА КОМАНДЫ ${winName}!`;
+      this.waveBannerTimer = 4.5;
+      this.audio.playOutcome(ev.winnerTeam === (this.localPlayerTeam ?? 'alpha'));
+    }
+  }
+
+  private updateSoloDomination(dt: number) {
+    if (!this.dominationState) return;
+    if (this.dominationState.winnerTeam) return;
+
+    const pts = this.dominationState.points;
+    const occupants = [
+      { team: (this.localPlayerTeam ?? 'alpha') as TeamId, x: this.playerX, z: this.playerZ, alive: this.hp > 0 },
+      ...this.soloDominationBots.map((b) => ({ team: b.team, x: b.x, z: b.z, alive: b.alive })),
+    ];
+
+    const domRes = stepDominationPoints(pts, this.dominationState.tickets, occupants, dt);
+    for (const ev of domRes.events) {
+      this.handleDominationEvent(ev);
+    }
+    if (this.dominationState.tickets.alpha <= 0 || this.dominationState.tickets.bravo <= 0) {
+      const winnerTeam: TeamId = this.dominationState.tickets.alpha <= 0 ? 'bravo' : 'alpha';
+      this.dominationState.winnerTeam = winnerTeam;
+      this.handleDominationEvent({
+        kind: 'victory',
+        pointId: 'match',
+        pointLabel: winnerTeam === 'alpha' ? 'А' : 'Б',
+        pointName: winnerTeam === 'alpha' ? 'ПОБЕДА АЛЬФА' : 'ПОБЕДА БРАВО',
+        team: winnerTeam,
+        tickets: { alpha: Math.ceil(this.dominationState.tickets.alpha), bravo: Math.ceil(this.dominationState.tickets.bravo) },
+        winnerTeam,
+      });
+      if (winnerTeam === 'alpha') {
+        this.phase = 'victory';
+        this.saveBestScore();
+      } else {
+        this.phase = 'defeat';
+      }
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      this.syncBodyState();
+      this.emitHud(true);
+      return;
+    }
+
+    // Update each Alpha/Bravo tactical bot
+    for (let i = 0; i < this.soloDominationBots.length; i++) {
+      const b = this.soloDominationBots[i];
+      if (!b.alive) {
+        b.respawnTimer -= dt;
+        if (b.respawnTimer <= 0) {
+          const spPool = RUBEZH_TEAM_SPAWNS[b.team];
+          const sp = spPool[Math.floor(Math.random() * spPool.length)];
+          b.x = sp.x + (Math.random() - 0.5) * 14;
+          b.z = sp.z + (Math.random() - 0.5) * 10;
+          b.y = this.groundAt(b.x, b.z);
+          b.hp = b.maxHp;
+          b.alive = true;
+          b.rig.root.visible = true;
+          b.rig.updateBadge(b.name, b.hp, b.maxHp, TEAM_COLORS[b.team].hex);
+        }
+        continue;
+      }
+
+      if (b.hitFlashTimer > 0) {
+        b.hitFlashTimer -= dt;
+        if (b.hitFlashTimer <= 0) {
+          b.rig.armorMat.emissive.setHex(0x000000);
+          b.rig.armorMat.emissiveIntensity = 0;
+        }
+      }
+
+      // Find nearest enemy (bot or player for Bravo)
+      let targetX = 0;
+      let targetY = 0;
+      let targetZ = 0;
+      let targetDist = Infinity;
+      let targetBot: typeof b | null = null;
+      let targetIsPlayer = false;
+
+      if (b.team === 'bravo' && this.hp > 0) {
+        const dp = Math.hypot(this.playerX - b.x, this.playerZ - b.z);
+        if (dp < 68 && hasLineOfSight(this._v1.set(b.x, b.y + 1.5, b.z), this._v2.set(this.playerX, this.playerY + 1.35, this.playerZ), this.activeColliders)) {
+          targetDist = dp;
+          targetX = this.playerX;
+          targetY = this.playerY + 1.3;
+          targetZ = this.playerZ;
+          targetIsPlayer = true;
+        }
+      }
+      for (let j = 0; j < this.soloDominationBots.length; j++) {
+        const o = this.soloDominationBots[j];
+        if (!o.alive || o.team === b.team) continue;
+        const d = Math.hypot(o.x - b.x, o.z - b.z);
+        if (d < Math.min(targetDist, 64)) {
+          if (hasLineOfSight(this._v1.set(b.x, b.y + 1.5, b.z), this._v2.set(o.x, o.y + 1.35, o.z), this.activeColliders)) {
+            targetDist = d;
+            targetX = o.x;
+            targetY = o.y + 1.3;
+            targetZ = o.z;
+            targetBot = o;
+            targetIsPlayer = false;
+          }
+        }
+      }
+
+      // Pick control point objective if currently owned by own team
+      let goalPt = pts[b.goalPointIdx];
+      if (!goalPt || (goalPt.owner === b.team && !goalPt.contested && Math.hypot(goalPt.x - b.x, goalPt.z - b.z) < 12)) {
+        const candidates = pts
+          .map((p, idx) => ({ p, idx, score: (p.owner !== b.team ? -90 : 60) + Math.hypot(p.x - b.x, p.z - b.z) * 0.4 }))
+          .sort((a, c) => a.score - c.score);
+        b.goalPointIdx = candidates[Math.floor(Math.random() * Math.min(2, candidates.length))].idx;
+        goalPt = pts[b.goalPointIdx];
+      }
+
+      const toGoalX = goalPt.x - b.x + Math.cos(i * 1.9) * 4.5;
+      const toGoalZ = goalPt.z - b.z + Math.sin(i * 1.9) * 4.5;
+      const goalDist = Math.hypot(toGoalX, toGoalZ);
+
+      let moveX = 0;
+      let moveZ = 0;
+      const engaging = targetDist < 58;
+      if (goalDist > 6.5 && (!engaging || targetDist > 28)) {
+        moveX = toGoalX / goalDist;
+        moveZ = toGoalZ / goalDist;
+      } else if (engaging) {
+        const perpX = -(targetZ - b.z) / Math.max(1, targetDist);
+        const perpZ = (targetX - b.x) / Math.max(1, targetDist);
+        const sign = Math.sin(this.totalTime * 1.1 + b.idleSeed) > 0 ? 1 : -1;
+        moveX = perpX * sign * 0.72;
+        moveZ = perpZ * sign * 0.72;
+      }
+
+      const ml = Math.hypot(moveX, moveZ);
+      let instSpeed = 0;
+      if (ml > 0.05) {
+        moveX /= ml;
+        moveZ /= ml;
+        const speed = engaging ? 4.4 : 6.0;
+        const wRes = resolveCircleCollisions(b.x + moveX * speed * dt, b.z + moveZ * speed * dt, 0.56, b.y, this.activeColliders, 9999);
+        const clamped = clampToMapBounds(wRes.x, wRes.z, 'rubezh');
+        const step = Math.hypot(clamped.x - b.x, clamped.z - b.z);
+        instSpeed = dt > 0.0001 ? Math.min(8, step / dt) : 0;
+        b.x = clamped.x;
+        b.z = clamped.z;
+        b.y = this.groundAt(b.x, b.z);
+        b.stridePhase += step * 2.6;
+        b.footstepAccum += step;
+        if (b.footstepAccum >= 1.75) {
+          b.footstepAccum = 0;
+          this.audio.playRemoteFootstep(b.x, b.y + 0.1, b.z, speed > 5.0, false, this.surfaceAt(b.x, b.z));
+        }
+      }
+      b.moveSpeed = expDamp(b.moveSpeed, instSpeed, 12, dt);
+
+      const desiredYaw = engaging
+        ? Math.atan2(b.x - targetX, b.z - targetZ)
+        : ml > 0.1
+        ? Math.atan2(-moveX, -moveZ)
+        : b.yaw;
+      const yawDiff = Math.atan2(Math.sin(desiredYaw - b.yaw), Math.cos(desiredYaw - b.yaw));
+      b.yaw += yawDiff * (1 - Math.exp(-10 * dt));
+      b.aimPitch = engaging ? Math.atan2(targetY - (b.y + 1.5), Math.max(1, targetDist)) : 0;
+      b.recoilKick = expDamp(b.recoilKick, 0, 14, dt);
+      if (b.fireStanceTimer > 0) b.fireStanceTimer = Math.max(0, b.fireStanceTimer - dt);
+
+      const pose = computeHumanoidPose({
+        time: this.totalTime,
+        stridePhase: b.stridePhase,
+        moveSpeed: b.moveSpeed,
+        strafeAngle: 0,
+        pitch: b.aimPitch,
+        crouching: false,
+        sliding: false,
+        sprinting: !engaging && b.moveSpeed > 4.6,
+        superSprinting: false,
+        ads: engaging || b.fireStanceTimer > 0,
+        firing: b.fireStanceTimer > 0,
+        reloadProgress: 0,
+        recoilKick: b.recoilKick,
+        weaponKind: b.weaponId === 'sniper' ? 'sniper' : b.weaponId === 'shotgun' ? 'heavy_cannon' : 'rifle',
+        idleSeed: b.idleSeed,
+      });
+
+      this.applyHumanoidPose(
+        b.rig.torsoGroup,
+        b.rig.headGroup,
+        b.rig.leftHip,
+        b.rig.rightHip,
+        b.rig.leftKnee,
+        b.rig.rightKnee,
+        b.rig.leftAnkle,
+        b.rig.rightAnkle,
+        b.rig.rightShoulder,
+        b.rig.rightElbow,
+        b.rig.leftShoulder,
+        b.rig.leftElbow,
+        b.rig.weaponPivot,
+        pose,
+        dt,
+        15
+      );
+      b.rig.root.position.set(b.x, b.y, b.z);
+      b.rig.root.rotation.y = b.yaw;
+
+      b.fireCooldown -= dt;
+      if (engaging && b.fireCooldown <= 0) {
+        b.fireCooldown = b.weaponId === 'sniper' ? 1.55 : b.weaponId === 'smg' ? 0.28 : 0.44 + Math.random() * 0.25;
+        b.recoilKick = 0.85;
+        b.fireStanceTimer = 0.7;
+        const mPos = this._v1.set(b.x - Math.sin(b.yaw) * 0.65, b.y + 1.48, b.z - Math.cos(b.yaw) * 0.65);
+        const endPos = this._v2.set(
+          targetX + (Math.random() - 0.5) * 0.9,
+          targetY + (Math.random() - 0.5) * 0.5,
+          targetZ + (Math.random() - 0.5) * 0.9
+        );
+        this.spawnTracer(mPos, endPos, b.team === 'alpha' ? 0x60a5fa : 0xf87171, 0.06);
+        this.audio.playRemoteWeaponShot(mPos.x, mPos.y, mPos.z, b.weaponId);
+
+        const hitChance = Math.max(0.18, 0.62 - targetDist * 0.008);
+        if (Math.random() < hitChance) {
+          const dmg = b.weaponId === 'sniper' ? 28 : 11;
+          if (targetIsPlayer) {
+            this.applyPlayerDamage(Math.round(dmg * 0.55));
+          } else if (targetBot) {
+            targetBot.hp -= dmg;
+            targetBot.hitFlashTimer = 0.12;
+            targetBot.rig.armorMat.emissive.setHex(0xffffff);
+            targetBot.rig.armorMat.emissiveIntensity = 0.45;
+            if (targetBot.hp <= 0) {
+              targetBot.alive = false;
+              targetBot.respawnTimer = 4.2;
+              targetBot.rig.root.visible = false;
+              this.pushKillFeed(`${b.name} → ${targetBot.name}`, false, false, b.team === 'alpha');
+            } else {
+              targetBot.rig.updateBadge(targetBot.name, targetBot.hp, targetBot.maxHp, TEAM_COLORS[targetBot.team].hex);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -2013,13 +2487,24 @@ export class FpsEngine {
         }
         this.emitHud(true);
       },
+      onDominationState: (domination) => {
+        if (!this.multiplayerMode) return;
+        this.dominationState = domination;
+        this.emitHud(false);
+      },
+      onDominationEvent: (ev) => {
+        if (!this.multiplayerMode) return;
+        this.handleDominationEvent(ev);
+        this.emitHud(true);
+      },
     });
   }
 
   private upsertRemotePlayer(p: MultiplayerPlayerState, snapImmediate: boolean) {
     let rp = this.remotePlayers.get(p.id);
     const cls = OPERATOR_CLASSES[p.classId] ?? OPERATOR_CLASSES.assault;
-    const badgeAccent = this.multiplayerModeKind === 'ctf' ? TEAM_COLORS[p.team].hex : cls.accent;
+    const isTeamMode = this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination';
+    const badgeAccent = isTeamMode ? TEAM_COLORS[p.team].hex : cls.accent;
     const carriedFlag: TeamId | null =
       this.ctfState?.flags.alpha.status === 'carried' && this.ctfState.flags.alpha.carrierId === p.id
         ? 'alpha'
@@ -2029,7 +2514,7 @@ export class FpsEngine {
 
     if (!rp) {
       const rig = buildRemotePlayerRig(this.tex, cls, !this.isSoftwareGl, p.name, p.hp, p.maxHp);
-      setOperatorTeamColor(rig, this.multiplayerModeKind === 'ctf' ? p.team : null, cls.accent);
+      setOperatorTeamColor(rig, isTeamMode ? p.team : null, cls.accent);
       setOperatorCarriedFlag(rig, carriedFlag);
       rig.setWeaponVariant(p.weaponId);
       rig.updateBadge(p.name, p.hp, p.maxHp, badgeAccent);
@@ -2302,7 +2787,11 @@ export class FpsEngine {
           rp.rig.armorMat.emissiveIntensity = 0;
           rp.rig.suitMat.emissive.setHex(0x000000);
           rp.rig.suitMat.emissiveIntensity = 0;
-          setOperatorTeamColor(rp.rig, this.multiplayerModeKind === 'ctf' ? rp.team : null, cls.accent);
+          setOperatorTeamColor(
+            rp.rig,
+            this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination' ? rp.team : null,
+            cls.accent
+          );
         }
       }
 
@@ -2411,7 +2900,7 @@ export class FpsEngine {
         const stepThresh = rp.superSprinting ? 1.35 : rp.sprinting ? 1.55 : 1.82;
         if (rp.footstepDistAccum >= stepThresh) {
           rp.footstepDistAccum = 0;
-          this.audio.playRemoteFootstep(rp.x, rp.y + 0.1, rp.z, rp.sprinting, rp.superSprinting);
+          this.audio.playRemoteFootstep(rp.x, rp.y + 0.1, rp.z, rp.sprinting, rp.superSprinting, this.surfaceAt(rp.x, rp.z));
         }
         // Compute local strafe angle relative to facing (-Z for remote operator outer root)
         const fwdX = -Math.sin(rp.yaw);
@@ -2688,7 +3177,7 @@ export class FpsEngine {
       vh.suspPitch = 0;
       vh.suspRoll = 0;
       vh.hitCooldown = 0;
-      vh.rig.group.position.set(vh.x, 0, vh.z);
+      vh.rig.group.position.set(vh.x, this.groundAt(vh.x, vh.z), vh.z);
       vh.rig.group.rotation.y = vh.yaw;
       vh.rig.bodyPivot.rotation.set(0, 0, 0);
       vh.rig.steeringWheel.rotation.z = 0;
@@ -2775,11 +3264,12 @@ export class FpsEngine {
       const sideX = Math.cos(vh.yaw) * -2.0;
       const sideZ = -Math.sin(vh.yaw) * -2.0;
       this.syncVehicleObstacles();
-      let res = resolveCircleCollisions(vh.x + sideX, vh.z + sideZ, PLAYER_RADIUS, 0, MAP_COLLIDERS);
+      const mapClamp = this.activeMapId === 'rubezh' ? 9999 : PLAYABLE_RADIUS;
+      let res = resolveCircleCollisions(vh.x + sideX, vh.z + sideZ, PLAYER_RADIUS, 0, this.activeColliders, mapClamp);
       res = resolveVehicleCollisions(res.x, res.z, PLAYER_RADIUS, 0, this._vehicleObstacles);
       this.playerX = res.x;
       this.playerZ = res.z;
-      this.playerY = groundHeightAt(res.x, res.z);
+      this.playerY = this.groundAt(res.x, res.z);
       this.activeVehicle.rig.setDriverArmsVisible(false, this.activeVehicle.steerAngle);
       this.activeVehicle = null;
       this.restoreOperatorRigDefaults();
@@ -2796,7 +3286,7 @@ export class FpsEngine {
       vh.yaw = vs.yaw;
       vh.speed = vs.speed;
       vh.steerAngle = vs.steerAngle;
-      vh.rig.group.position.set(vh.x, groundHeightAt(vh.x, vh.z), vh.z);
+      vh.rig.group.position.set(vh.x, this.groundAt(vh.x, vh.z), vh.z);
       vh.rig.group.rotation.y = vh.yaw;
     }
   }
@@ -2827,7 +3317,7 @@ export class FpsEngine {
       vh.suspRoll = damp(vh.suspRoll, THREE.MathUtils.clamp(-vh.steerAngle * Math.abs(vh.speed) * 0.0065, -0.065, 0.065), 8, dt);
       vh.wheelSpin += (vh.speed * dt) / 0.38;
 
-      vh.rig.group.position.set(vh.x, groundHeightAt(vh.x, vh.z), vh.z);
+      vh.rig.group.position.set(vh.x, this.groundAt(vh.x, vh.z), vh.z);
       vh.rig.group.rotation.y = vh.yaw;
       vh.rig.bodyPivot.rotation.set(vh.suspPitch, 0, vh.suspRoll);
       vh.rig.steeringWheel.rotation.z = vh.steerAngle * 2.15;
@@ -2855,11 +3345,12 @@ export class FpsEngine {
       const sideX = Math.cos(v.yaw) * -2.0;
       const sideZ = -Math.sin(v.yaw) * -2.0;
       this.syncVehicleObstacles();
-      let res = resolveCircleCollisions(v.x + sideX, v.z + sideZ, PLAYER_RADIUS, 0, MAP_COLLIDERS);
+      const mapClamp = this.activeMapId === 'rubezh' ? 9999 : PLAYABLE_RADIUS;
+      let res = resolveCircleCollisions(v.x + sideX, v.z + sideZ, PLAYER_RADIUS, 0, this.activeColliders, mapClamp);
       res = resolveVehicleCollisions(res.x, res.z, PLAYER_RADIUS, 0, this._vehicleObstacles);
       this.playerX = res.x;
       this.playerZ = res.z;
-      this.playerY = groundHeightAt(res.x, res.z);
+      this.playerY = this.groundAt(res.x, res.z);
       this.playerYaw = v.yaw;
       this.playerPitch = 0;
       v.driverId = null;
@@ -2935,6 +3426,8 @@ export class FpsEngine {
 
   private applyMultiplayerWelcome(payload: WelcomePayload, resetStats = true) {
     this.multiplayerMode = true;
+    this.soloDomination = false;
+    this.clearSoloDominationBots();
     this.multiplayerRoomId = payload.roomId;
     this.multiplayerRoomName = payload.roomName;
     this.multiplayerModeKind = payload.mode;
@@ -2947,9 +3440,10 @@ export class FpsEngine {
     this.localMpDeaths = payload.player.deaths;
     this.localMpScore = payload.player.score;
 
+    const isTeamMode = this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination';
     setOperatorTeamColor(
       this.operatorRig,
-      this.multiplayerModeKind === 'ctf' ? this.localPlayerTeam : null,
+      isTeamMode ? this.localPlayerTeam : null,
       OPERATOR_CLASSES[this.loadout.classId].accent
     );
 
@@ -2979,6 +3473,7 @@ export class FpsEngine {
       }
     }
     this.applyCtfState(payload.ctf);
+    this.dominationState = payload.domination ?? null;
     if (Array.isArray(payload.vehicles)) {
       for (const vs of payload.vehicles) {
         this.applyRemoteVehicleState(vs, true);
@@ -2991,6 +3486,7 @@ export class FpsEngine {
     roomId: string;
     roomName?: string;
     mode?: MultiplayerRoomMode;
+    mapId?: MapId;
     preferredTeam?: TeamId;
     playerName: string;
   }): Promise<{ ok: boolean; error?: string; roomId?: string; roomName?: string }> {
@@ -3003,6 +3499,7 @@ export class FpsEngine {
         roomId: opts.roomId,
         roomName: opts.roomName,
         mode: opts.mode,
+        mapId: opts.mapId,
         preferredTeam: opts.preferredTeam,
         playerName: opts.playerName,
         classId: this.loadout.classId,
@@ -3041,6 +3538,7 @@ export class FpsEngine {
     this.wasOnGround = true;
     this.stamina = 100;
     this.defeatBeatTimer = 0;
+    this.soloRespawnTimer = 0;
     this.fireCooldown = 0;
     this.reloadTimer = 0;
     this.muzzleTimer = 0;
@@ -3050,9 +3548,13 @@ export class FpsEngine {
     this.hitstopTimer = 0;
     this.waveTransitionTimer = 0;
 
-    const startSet: WeaponId[] = [this.loadout.primary];
-    if (!startSet.includes(this.loadout.secondary)) startSet.push(this.loadout.secondary);
-    this.unlockedWeapons = startSet;
+    if (payload.mode === 'domination') {
+      this.unlockedWeapons = ['rifle', 'shotgun', 'sniper', 'smg', 'launcher'];
+    } else {
+      const startSet: WeaponId[] = [this.loadout.primary];
+      if (!startSet.includes(this.loadout.secondary)) startSet.push(this.loadout.secondary);
+      this.unlockedWeapons = startSet;
+    }
     this.nearbyWeaponPickup = null;
 
     this.ammoState = {
@@ -3067,14 +3569,18 @@ export class FpsEngine {
     this.applyPerspectiveVisibility();
 
     this.clearEnemies();
+    this.clearSoloDominationBots();
+    this.setActiveMap(payload.mapId ?? (payload.mode === 'domination' ? 'rubezh' : 'zarya'));
     this.resetWorldState(false);
     this.applyMultiplayerWelcome(payload, true);
 
     this.waveBannerText =
-      payload.mode === 'ctf'
+      payload.mode === 'domination'
+        ? `ЗАХВАТ ТОЧЕК · РУБЕЖ · КОМАНДА ${TEAM_COLORS[payload.player.team].name}`
+        : payload.mode === 'ctf'
         ? `ЗАХВАТ ФЛАГА · КОМАНДА ${TEAM_COLORS[payload.player.team].name}`
         : 'СЕТЕВОЙ БОЙ · КАЖДЫЙ ЗА СЕБЯ';
-    this.waveBannerTimer = 2.4;
+    this.waveBannerTimer = 2.6;
     this.phase = 'playing';
     this.audio.setMusicMode('combat');
     this.updatePlayer(0.001);
@@ -3086,15 +3592,15 @@ export class FpsEngine {
     return { ok: true, roomId: payload.roomId, roomName: payload.roomName };
   }
 
-  startGame(fromGesture = true) {
+  startGame(fromGesture = true, mapOverride?: MapId) {
     if (fromGesture) this.audio.unlock();
+    if (mapOverride) this.selectedMapId = mapOverride;
     this.mpClient.disconnect();
     this.multiplayerMode = false;
     this.multiplayerRoomId = '';
     this.multiplayerRoomName = '';
     this.multiplayerModeKind = 'ctf';
     this.localPlayerId = '';
-    this.localPlayerTeam = null;
     this.localPlayerAlive = true;
     this.localPlayerRespawnAt = 0;
     this.localMpKills = 0;
@@ -3102,8 +3608,14 @@ export class FpsEngine {
     this.localMpScore = 0;
     this.ctfState = null;
     this.clearRemotePlayers();
+    this.clearEnemies();
+    this.clearSoloDominationBots();
+    this.setActiveMap(this.selectedMapId);
     this.syncCtfWorldVisibility();
-    setOperatorTeamColor(this.operatorRig, null, OPERATOR_CLASSES[this.loadout.classId].accent);
+
+    this.soloDomination = this.activeMapId === 'rubezh';
+    this.localPlayerTeam = this.soloDomination ? 'alpha' : null;
+    setOperatorTeamColor(this.operatorRig, this.localPlayerTeam, OPERATOR_CLASSES[this.loadout.classId].accent);
     setOperatorCarriedFlag(this.operatorRig, null);
 
     this.classStats = computeClassStats(this.loadout);
@@ -3127,11 +3639,19 @@ export class FpsEngine {
     this.nearbyVehicle = null;
     this.cameraMode = 'first';
 
-    this.playerX = PLAYER_SPAWN.x;
-    this.playerY = PLAYER_SPAWN.y;
-    this.playerZ = PLAYER_SPAWN.z;
+    if (this.soloDomination) {
+      const sp = RUBEZH_TEAM_SPAWNS.alpha[0];
+      this.playerX = sp.x;
+      this.playerZ = sp.z;
+      this.playerY = this.groundAt(sp.x, sp.z);
+      this.playerYaw = sp.yaw;
+    } else {
+      this.playerX = PLAYER_SPAWN.x;
+      this.playerY = PLAYER_SPAWN.y;
+      this.playerZ = PLAYER_SPAWN.z;
+      this.playerYaw = PLAYER_SPAWN_YAW;
+    }
     this.playerVy = 0;
-    this.playerYaw = PLAYER_SPAWN_YAW;
     this.playerPitch = 0.02;
     this.eyeHeight = PLAYER_EYE_HEIGHT;
     this.cameraRoll = 0;
@@ -3148,6 +3668,7 @@ export class FpsEngine {
     this.headshots = 0;
     this.elapsedSeconds = 0;
     this.defeatBeatTimer = 0;
+    this.soloRespawnTimer = 0;
     this.killFeed = [];
     this.fireCooldown = 0;
     this.reloadTimer = 0;
@@ -3158,9 +3679,13 @@ export class FpsEngine {
     this.hitstopTimer = 0;
     this.waveTransitionTimer = 0;
 
-    const startSet: WeaponId[] = [this.loadout.primary];
-    if (!startSet.includes(this.loadout.secondary)) startSet.push(this.loadout.secondary);
-    this.unlockedWeapons = startSet;
+    if (this.soloDomination) {
+      this.unlockedWeapons = ['rifle', 'shotgun', 'sniper', 'smg', 'launcher'];
+    } else {
+      const startSet: WeaponId[] = [this.loadout.primary];
+      if (!startSet.includes(this.loadout.secondary)) startSet.push(this.loadout.secondary);
+      this.unlockedWeapons = startSet;
+    }
     this.nearbyWeaponPickup = null;
 
     this.ammoState = {
@@ -3174,8 +3699,16 @@ export class FpsEngine {
     this.switchWeapon(this.loadout.primary, true);
     this.applyPerspectiveVisibility();
 
-    this.resetWorldState(true);
-    this.spawnWave(1, false);
+    this.resetWorldState(!this.soloDomination);
+    if (this.soloDomination) {
+      this.dominationState = this.createFreshDominationState();
+      this.spawnSoloDominationBots();
+      this.waveBannerText = 'ПОЛИГОН «РУБЕЖ» · ЗАХВАТ ТОЧЕК (417 867 м²)';
+      this.waveBannerTimer = 3.0;
+    } else {
+      this.dominationState = null;
+      this.spawnWave(1, false);
+    }
 
     this.phase = 'playing';
     this.audio.setMusicMode('combat');
@@ -3194,6 +3727,7 @@ export class FpsEngine {
       this.superSprinting = false;
       this.superSprintLatch = false;
       this.fireStanceTimer = 0;
+      this.audio.cancelReloadAudio();
       this.audio.updateCarEngine(0, false);
       this.audio.setMusicMode('menu');
       if (document.pointerLockElement) document.exitPointerLock?.();
@@ -3224,12 +3758,19 @@ export class FpsEngine {
     this.localPlayerRespawnAt = 0;
     this.ctfState = null;
     this.clearRemotePlayers();
+    this.clearSoloDominationBots();
+    this.soloDomination = false;
+    this.soloRespawnTimer = 0;
+    this.audio.cancelReloadAudio();
     this.syncCtfWorldVisibility();
     setOperatorTeamColor(this.operatorRig, null, OPERATOR_CLASSES[this.loadout.classId].accent);
     setOperatorCarriedFlag(this.operatorRig, null);
 
     this.phase = 'title';
     this.activeVehicle = null;
+    if (this.activeMapId !== this.selectedMapId) {
+      this.setActiveMap(this.selectedMapId);
+    }
     this.audio.updateCarEngine(0, false);
     this.audio.setMusicMode('menu');
     this.keys.clear();
@@ -3258,6 +3799,8 @@ export class FpsEngine {
     if (this.weaponId === id && !silent) return;
     this.weaponId = id;
     this.reloadTimer = 0;
+    this.pendingAutoReloadTimer = 0;
+    this.audio.cancelReloadAudio();
     this.pumpAnim = 0;
     this.boltAnim = 0;
     this.ads = false;
@@ -3267,6 +3810,17 @@ export class FpsEngine {
       const vm = this.viewmodels[k];
       vm.group.visible = k === id;
       vm.muzzleFlash.visible = false;
+      const restZ = k === 'rifle' ? -0.15 : k === 'sniper' ? -0.14 : k === 'smg' ? -0.18 : 0;
+      vm.magMesh.position.set(0, vm.magRestY, restZ);
+      vm.magMesh.rotation.set(0, 0, 0);
+      vm.magMesh.visible = k === 'launcher' ? this.ammoState.launcher.mag > 0 : true;
+      if (vm.boltMesh) {
+        vm.boltMesh.position.z = k === 'sniper' ? 0.02 : -0.09;
+        vm.boltMesh.rotation.z = 0;
+      }
+      if (vm.pumpMesh) {
+        vm.pumpMesh.position.z = -0.34;
+      }
     });
     if (this.sharedMuzzleLight) this.sharedMuzzleLight.intensity = 0;
     this.activeVm = this.viewmodels[id];
@@ -3322,10 +3876,11 @@ export class FpsEngine {
     const st = this.ammoState[this.weaponId];
     if (st.mag >= spec.magSize || st.reserve <= 0) return;
     this.reloadTimer = spec.reloadTime * this.classStats.reloadMult;
+    this.pendingAutoReloadTimer = 0;
     this.ads = false;
     this.superSprinting = false;
     this.superSprintLatch = false;
-    this.audio.playReloadStart();
+    this.audio.playReloadSequence(this.weaponId, this.reloadTimer);
     this.emitHud(true);
   }
 
@@ -3378,8 +3933,11 @@ export class FpsEngine {
       this.pumpAnim = 0.58;
       this.audio.playShotgunBlast();
     } else if (this.weaponId === 'sniper') {
-      this.boltAnim = 0.72;
+      this.boltAnim = 0.88;
+      // Pull out of scope briefly so player sees the bolt cycle after every shot
+      if (this.ads) this.ads = false;
       this.audio.playSniperShot();
+      this.audio.playSniperBoltCycle(220);
     } else if (this.weaponId === 'smg') {
       this.audio.playSmgShot();
     } else if (this.weaponId === 'launcher') {
@@ -3428,7 +3986,9 @@ export class FpsEngine {
           hits: [],
         });
       }
-      if (st.mag === 0 && st.reserve > 0) this.tryReload();
+      // Hide the PG-7V warhead immediately after launch so the empty tube is clearly visible
+      this.activeVm.magMesh.visible = false;
+      if (st.mag === 0 && st.reserve > 0) this.pendingAutoReloadTimer = 0.36;
       this.emitHud(true);
       return;
     }
@@ -3437,18 +3997,29 @@ export class FpsEngine {
     this._enemyHitObjects.length = 0;
     this._hitOwnerMap.clear();
     this._remoteHitMap.clear();
+    this._domBotHitMap.clear();
     this._raycastTargets.length = 0;
 
     if (this.multiplayerMode) {
       for (const rp of this.remotePlayers.values()) {
         if (!rp.alive) continue;
-        if (this.multiplayerModeKind === 'ctf' && this.localPlayerTeam && rp.team === this.localPlayerTeam) continue;
+        if ((this.multiplayerModeKind === 'ctf' || this.multiplayerModeKind === 'domination') && this.localPlayerTeam && rp.team === this.localPlayerTeam) continue;
         for (let j = 0; j < rp.rig.hitMeshes.length; j++) {
           const hm = rp.rig.hitMeshes[j];
           // Skip lower legs hitbox when player is seated inside car body
           if (rp.vehicleId && hm.mesh === rp.rig.legsHit) continue;
           this._raycastTargets.push(hm.mesh);
           this._remoteHitMap.set(hm.mesh, { playerId: rp.id, isHead: hm.isHead });
+        }
+      }
+    } else if (this.soloDomination) {
+      for (let i = 0; i < this.soloDominationBots.length; i++) {
+        const b = this.soloDominationBots[i];
+        if (!b.alive || b.team === (this.localPlayerTeam ?? 'alpha')) continue;
+        for (let j = 0; j < b.rig.hitMeshes.length; j++) {
+          const hm = b.rig.hitMeshes[j];
+          this._raycastTargets.push(hm.mesh);
+          this._domBotHitMap.set(hm.mesh, { botId: b.id, isHead: hm.isHead });
         }
       }
     } else {
@@ -3463,9 +4034,11 @@ export class FpsEngine {
         }
       }
     }
-    for (let i = 0; i < this.barrels.length; i++) {
-      const b = this.barrels[i];
-      if (!b.exploded) this._raycastTargets.push(b.hitMesh);
+    if (this.activeMapId === 'zarya') {
+      for (let i = 0; i < this.barrels.length; i++) {
+        const b = this.barrels[i];
+        if (!b.exploded) this._raycastTargets.push(b.hitMesh);
+      }
     }
     for (let i = 0; i < this.worldHitMeshes.length; i++) {
       this._raycastTargets.push(this.worldHitMeshes[i]);
@@ -3535,12 +4108,39 @@ export class FpsEngine {
         this.spawnTracer(muzzleWorld, hit.point, this.weaponId === 'sniper' ? 0x9ceeff : 0xffd782, this.weaponId === 'sniper' ? 0.14 : 0.065);
 
         const remoteInfo = this._remoteHitMap.get(hit.object);
+        const domBotInfo = this._domBotHitMap.get(hit.object);
         const enemyInfo = this._hitOwnerMap.get(hit.object);
         if (remoteInfo) {
           anyHit = true;
           if (remoteInfo.isHead) anyHead = true;
           mpHits.push({ targetPlayerId: remoteInfo.playerId, isHead: remoteInfo.isHead });
           this.spawnParticles(hit.point.x, hit.point.y, hit.point.z, remoteInfo.isHead ? 10 : 5, 5.5, remoteInfo.isHead ? 0xffd54f : 0xff5a36, 0.075, 0.34, 9);
+        } else if (domBotInfo) {
+          const bot = this.soloDominationBots.find((item) => item.id === domBotInfo.botId);
+          if (bot && bot.alive) {
+            const baseDmg = domBotInfo.isHead && this.weaponId === 'sniper' ? spec.damage * 1.15 : spec.damage;
+            const rawDmg = computeHitDamage(baseDmg, domBotInfo.isHead, hit.distance, spec.falloffStart, spec.falloffEnd);
+            const dmg = domBotInfo.isHead ? Math.round(rawDmg * this.classStats.headshotMult) : rawDmg;
+            anyHit = true;
+            if (domBotInfo.isHead) anyHead = true;
+            bot.hp -= dmg;
+            bot.hitFlashTimer = 0.12;
+            bot.rig.armorMat.emissive.setHex(0xffffff);
+            bot.rig.armorMat.emissiveIntensity = 0.55;
+            this.spawnParticles(hit.point.x, hit.point.y, hit.point.z, domBotInfo.isHead ? 10 : 5, 5.5, domBotInfo.isHead ? 0xffd54f : 0xff5a36, 0.075, 0.34, 9);
+            if (bot.hp <= 0) {
+              bot.alive = false;
+              bot.respawnTimer = 4.2;
+              bot.rig.root.visible = false;
+              anyKill = true;
+              this.kills += 1;
+              if (domBotInfo.isHead) this.headshots += 1;
+              this.score += domBotInfo.isHead ? 175 : 100;
+              this.pushKillFeed(`ВЫ → ${bot.name}`, domBotInfo.isHead, false, true);
+            } else {
+              bot.rig.updateBadge(bot.name, bot.hp, bot.maxHp, TEAM_COLORS[bot.team].hex);
+            }
+          }
         } else if (enemyInfo) {
           const { enemy, isHead } = enemyInfo;
           const baseDmg = isHead && this.weaponId === 'sniper' ? spec.damage * 1.15 : spec.damage;
@@ -3617,30 +4217,48 @@ export class FpsEngine {
         if (e.state === 'dead') continue;
         const d = Math.hypot(e.x - x, e.z - z);
         const dmg = Math.round(computeExplosionDamage(d, radius, maxDamage) * this.classStats.splashMult);
-        if (dmg > 0 && !isExplosionBlocked(blastOrigin, { x: e.x, y: e.y, z: e.z }, MAP_COLLIDERS)) {
+        if (dmg > 0 && !isExplosionBlocked(blastOrigin, { x: e.x, y: e.y, z: e.z }, this.activeColliders)) {
           const dx = (e.x - x) / (d || 1);
           const dz = (e.z - z) / (d || 1);
           this.damageEnemy(e, dmg, false, true, this._v1.set(dx, 0.3, dz));
         }
       }
+      for (const b of this.soloDominationBots) {
+        if (!b.alive || b.team === (this.localPlayerTeam ?? 'alpha')) continue;
+        const d = Math.hypot(b.x - x, b.z - z);
+        const dmg = Math.round(computeExplosionDamage(d, radius, maxDamage) * this.classStats.splashMult);
+        if (dmg > 0 && !isExplosionBlocked(blastOrigin, { x: b.x, y: b.y, z: b.z }, this.activeColliders)) {
+          b.hp -= dmg;
+          if (b.hp <= 0) {
+            b.alive = false;
+            b.respawnTimer = 4.2;
+            b.rig.root.visible = false;
+            this.kills += 1;
+            this.score += 125;
+            this.pushKillFeed(`РПГ → ${b.name}`, false, false, true);
+          }
+        }
+      }
     }
 
-    for (const other of this.barrels) {
-      if (other.exploded) continue;
-      if (Math.hypot(other.x - x, other.z - z) < radius * 0.8 && !isExplosionBlocked(blastOrigin, { x: other.x, y: 0, z: other.z }, MAP_COLLIDERS)) {
-        other.hp = 0;
-        const tid = window.setTimeout(() => {
-          this.pendingTimeouts.delete(tid);
-          if (!this.disposed && !other.exploded) this.explodeBarrel(other);
-        }, 160);
-        this.pendingTimeouts.add(tid);
+    if (this.activeMapId === 'zarya') {
+      for (const other of this.barrels) {
+        if (other.exploded) continue;
+        if (Math.hypot(other.x - x, other.z - z) < radius * 0.8 && !isExplosionBlocked(blastOrigin, { x: other.x, y: 0, z: other.z }, this.activeColliders)) {
+          other.hp = 0;
+          const tid = window.setTimeout(() => {
+            this.pendingTimeouts.delete(tid);
+            if (!this.disposed && !other.exploded) this.explodeBarrel(other);
+          }, 160);
+          this.pendingTimeouts.add(tid);
+        }
       }
     }
 
     if (!this.multiplayerMode) {
       const pd = Math.hypot(this.playerX - x, this.playerZ - z);
       const pDmg = computeExplosionDamage(pd, radius * 0.65, selfMax);
-      if (pDmg > 0 && !isExplosionBlocked(blastOrigin, { x: this.playerX, y: this.playerY, z: this.playerZ }, MAP_COLLIDERS)) {
+      if (pDmg > 0 && !isExplosionBlocked(blastOrigin, { x: this.playerX, y: this.playerY, z: this.playerZ }, this.activeColliders)) {
         this.applyPlayerDamage(pDmg);
       }
     }
@@ -3706,9 +4324,31 @@ export class FpsEngine {
     this.audio.playPlayerHurt();
     this.callbacks.onDamageTaken();
 
-    if (this.hp <= 0 && this.defeatBeatTimer <= 0) {
-      this.defeatBeatTimer = 0.55;
-      this.saveBestScore();
+    if (this.hp <= 0) {
+      if (this.soloDomination) {
+        if (this.soloRespawnTimer <= 0) {
+          this.soloRespawnTimer = 3.0;
+          this.reloadTimer = 0;
+          this.audio.cancelReloadAudio();
+          this.ads = false;
+          this.isSliding = false;
+          this.leanTarget = 0;
+          this.leanAmount = 0;
+          if (this.activeVehicle) {
+            this.activeVehicle.rig.setDriverArmsVisible(false, 0);
+            this.activeVehicle = null;
+            this.audio.updateCarEngine(0, false);
+          }
+          this.weaponAnchor.visible = false;
+          this.legsRig.root.visible = false;
+          this.operatorRig.root.visible = false;
+          this.saveBestScore();
+        }
+      } else if (this.defeatBeatTimer <= 0) {
+        this.defeatBeatTimer = 0.55;
+        this.audio.cancelReloadAudio();
+        this.saveBestScore();
+      }
     }
     this.emitHud(true);
   }
@@ -3744,11 +4384,13 @@ export class FpsEngine {
     );
 
     this.syncVehicleObstacles();
-    const worldCol = resolveCircleCollisions(next.x, next.z, Math.max(v.def.halfW, 1.35), 0, MAP_COLLIDERS);
+    const mapClamp = this.activeMapId === 'rubezh' ? 9999 : PLAYABLE_RADIUS;
+    const worldCol = resolveCircleCollisions(next.x, next.z, Math.max(v.def.halfW, 1.35), 0, this.activeColliders, mapClamp);
     const vehCol = resolveVehicleCollisions(worldCol.x, worldCol.z, Math.max(v.def.halfW, 1.35), 0, this._vehicleObstacles, v.def.id);
-    const hitAny = worldCol.collided || vehCol.collided;
-    v.x = vehCol.x;
-    v.z = vehCol.z;
+    const clampedVeh = clampToMapBounds(vehCol.x, vehCol.z, this.activeMapId);
+    const hitAny = worldCol.collided || vehCol.collided || clampedVeh.clamped;
+    v.x = clampedVeh.x;
+    v.z = clampedVeh.z;
     v.yaw = next.yaw;
     v.steerAngle = next.steerAngle;
     if (hitAny && Math.abs(next.speed) > 2.5) {
@@ -3769,7 +4411,7 @@ export class FpsEngine {
     v.suspRoll = damp(v.suspRoll, THREE.MathUtils.clamp(-v.steerAngle * Math.abs(v.speed) * 0.0065, -0.065, 0.065), 8, dt);
     v.wheelSpin += (v.speed * dt) / 0.38;
 
-    v.rig.group.position.set(v.x, groundHeightAt(v.x, v.z), v.z);
+    v.rig.group.position.set(v.x, this.groundAt(v.x, v.z), v.z);
     v.rig.group.rotation.y = v.yaw;
     v.rig.bodyPivot.rotation.set(v.suspPitch, 0, v.suspRoll);
     // Smooth steering wheel + animated 1P sleeves (ONLY in first-person cockpit view!)
@@ -3823,7 +4465,7 @@ export class FpsEngine {
     // Sync player position with driver seat
     this.playerX = v.x;
     this.playerZ = v.z;
-    this.playerY = groundHeightAt(v.x, v.z);
+    this.playerY = this.groundAt(v.x, v.z);
     this.playerYaw = v.yaw;
     this.audio.updateCarEngine(Math.abs(v.speed), true);
 
@@ -3876,7 +4518,7 @@ export class FpsEngine {
 
       const sinY = Math.sin(v.yaw);
       const cosY = Math.cos(v.yaw);
-      const pivotY = groundHeightAt(v.x, v.z) + (v.def.kind === 'suv' ? 1.48 : 1.28);
+      const pivotY = this.groundAt(v.x, v.z) + (v.def.kind === 'truck' ? 2.15 : v.def.kind === 'suv' || v.def.kind === 'jeep' ? 1.48 : 1.28);
       // KeyB lets player inspect straight through the windshield at their own seated driver!
       const idealX = this.inspectFront ? v.x - sinY * 2.55 - cosY * 0.62 : v.x + sinY * 5.8 + cosY * 0.25;
       const idealY = this.inspectFront ? pivotY + 0.24 : pivotY + 1.55;
@@ -4038,12 +4680,14 @@ export class FpsEngine {
     }
 
     this.syncVehicleObstacles();
+    const mapClamp = this.activeMapId === 'rubezh' ? 9999 : PLAYABLE_RADIUS;
     const worldRes = resolveCircleCollisions(
       this.playerX + moveX * speed * dt,
       this.playerZ + moveZ * speed * dt,
       PLAYER_RADIUS,
       this.playerY,
-      MAP_COLLIDERS
+      this.activeColliders,
+      mapClamp
     );
     const resolved = resolveVehicleCollisions(
       worldRes.x,
@@ -4052,9 +4696,10 @@ export class FpsEngine {
       this.playerY,
       this._vehicleObstacles
     );
-    const moved = Math.hypot(resolved.x - this.playerX, resolved.z - this.playerZ);
-    this.playerX = resolved.x;
-    this.playerZ = resolved.z;
+    const clampedP = clampToMapBounds(resolved.x, resolved.z, this.activeMapId);
+    const moved = Math.hypot(clampedP.x - this.playerX, clampedP.z - this.playerZ);
+    this.playerX = clampedP.x;
+    this.playerZ = clampedP.z;
 
     if (this.onGround && moved > 0.002 && !this.isSliding) {
       this.distanceMoved += moved;
@@ -4062,7 +4707,7 @@ export class FpsEngine {
       const stepDist = this.superSprinting ? 1.85 : this.sprinting ? 2.1 : this.crouching ? 1.5 : 1.78;
       if (this.stepAccum >= stepDist) {
         this.stepAccum = 0;
-        this.audio.playFootstep(this.sprinting);
+        this.audio.playFootstep(this.sprinting, this.surfaceAt(this.playerX, this.playerZ), this.crouching);
       }
     }
 
@@ -4077,21 +4722,23 @@ export class FpsEngine {
       this.onGround = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
-      this.audio.playFootstep(false);
+      this.audio.playFootstep(false, this.surfaceAt(this.playerX, this.playerZ), this.crouching);
     }
 
     // Gravity & landing dip
     this.wasOnGround = this.onGround;
     this.playerVy -= 20.5 * dt;
     this.playerY += this.playerVy * dt;
+    const terrainFloorY = this.groundAt(this.playerX, this.playerZ);
     const supportY = Math.max(
-      supportHeightAt(this.playerX, this.playerZ, PLAYER_RADIUS, this.playerY, MAP_COLLIDERS),
+      terrainFloorY,
+      supportHeightAt(this.playerX, this.playerZ, PLAYER_RADIUS, this.playerY, this.activeColliders, this.activeMapId),
       vehicleSupportHeightAt(this.playerX, this.playerZ, PLAYER_RADIUS, this.playerY, this._vehicleObstacles)
     );
     if (this.playerY <= supportY) {
       if (!this.wasOnGround && this.playerVy < -3) {
         this.landDip = Math.min(0.16, Math.abs(this.playerVy) * 0.015);
-        this.audio.playFootstep(true);
+        this.audio.playFootstep(true, this.surfaceAt(this.playerX, this.playerZ), false);
       }
       this.playerY = supportY;
       this.playerVy = 0;
@@ -4101,29 +4748,61 @@ export class FpsEngine {
     }
     this.landDip = damp(this.landDip, 0, 12, dt);
 
-    // Health/ammo pickup auto-collection
-    for (const p of this.pickups) {
-      if (!p.active) continue;
-      if (Math.hypot(this.playerX - p.x, this.playerZ - p.z) < 1.9) {
-        if (p.kind === 'medkit' && this.hp < this.maxHp) {
-          this.hp = Math.min(this.maxHp, this.hp + 45);
-          this.hpGhost = Math.max(this.hpGhost, this.hp);
-          p.active = false;
-          p.respawnTimer = 18;
-          p.group.visible = false;
-          this.audio.playPickup(true);
-          this.emitHud(true);
-        } else if (p.kind === 'ammo') {
-          this.ammoState.rifle.reserve = Math.min(180, this.ammoState.rifle.reserve + 45);
-          this.ammoState.shotgun.reserve = Math.min(48, this.ammoState.shotgun.reserve + 12);
-          this.ammoState.sniper.reserve = Math.min(35, this.ammoState.sniper.reserve + 8);
-          this.ammoState.smg.reserve = Math.min(240, this.ammoState.smg.reserve + 60);
-          this.ammoState.launcher.reserve = Math.min(20, this.ammoState.launcher.reserve + 4);
-          p.active = false;
-          p.respawnTimer = 18;
-          p.group.visible = false;
-          this.audio.playPickup(false);
-          this.emitHud(true);
+    // Health/ammo pickup auto-collection (both Zarya compound and Rubezh 417k m² supply crates)
+    if (this.activeMapId === 'zarya') {
+      for (const p of this.pickups) {
+        if (!p.active) continue;
+        if (Math.hypot(this.playerX - p.x, this.playerZ - p.z) < 1.9) {
+          if (p.kind === 'medkit' && this.hp < this.maxHp) {
+            this.hp = Math.min(this.maxHp, this.hp + 45);
+            this.hpGhost = Math.max(this.hpGhost, this.hp);
+            p.active = false;
+            p.respawnTimer = 18;
+            p.group.visible = false;
+            this.audio.playPickup(true);
+            this.emitHud(true);
+          } else if (p.kind === 'ammo') {
+            this.ammoState.rifle.reserve = Math.min(180, this.ammoState.rifle.reserve + 45);
+            this.ammoState.shotgun.reserve = Math.min(48, this.ammoState.shotgun.reserve + 12);
+            this.ammoState.sniper.reserve = Math.min(35, this.ammoState.sniper.reserve + 8);
+            this.ammoState.smg.reserve = Math.min(240, this.ammoState.smg.reserve + 60);
+            this.ammoState.launcher.reserve = Math.min(20, this.ammoState.launcher.reserve + 4);
+            p.active = false;
+            p.respawnTimer = 18;
+            p.group.visible = false;
+            this.audio.playPickup(false);
+            this.emitHud(true);
+          }
+        }
+      }
+    } else if (this.activeMapId === 'rubezh' && this.largeMapRig) {
+      for (const p of this.largeMapRig.pickups) {
+        if (!p.active) continue;
+        if (Math.hypot(this.playerX - p.x, this.playerZ - p.z) < 2.25) {
+          if (p.def.kind === 'medkit' && this.hp < this.maxHp) {
+            this.hp = Math.min(this.maxHp, this.hp + 45);
+            this.hpGhost = Math.max(this.hpGhost, this.hp);
+            p.active = false;
+            p.respawnTimer = 18;
+            p.crateMesh.visible = false;
+            p.beacon.visible = false;
+            this.audio.playPickup(true);
+            this.emitHud(true);
+          } else if (p.def.kind === 'ammo') {
+            this.ammoState.rifle.reserve = Math.min(240, this.ammoState.rifle.reserve + 60);
+            this.ammoState.shotgun.reserve = Math.min(64, this.ammoState.shotgun.reserve + 16);
+            this.ammoState.sniper.reserve = Math.min(45, this.ammoState.sniper.reserve + 10);
+            this.ammoState.smg.reserve = Math.min(300, this.ammoState.smg.reserve + 75);
+            this.ammoState.launcher.reserve = Math.min(24, this.ammoState.launcher.reserve + 4);
+            p.active = false;
+            p.respawnTimer = 18;
+            p.crateMesh.visible = false;
+            p.beacon.visible = false;
+            this.audio.playPickup(false);
+            this.waveBannerText = 'БОЕПРИПАСЫ ПОПОЛНЕНЫ';
+            this.waveBannerTimer = 1.6;
+            this.emitHud(true);
+          }
         }
       }
     }
@@ -4137,16 +4816,18 @@ export class FpsEngine {
       }
     }
 
-    // World weapon pickup proximity prompt & auto-collect when walking straight over it
+    // World weapon pickup proximity prompt & auto-collect when walking straight over it (Zarya compound)
     this.nearbyWeaponPickup = null;
-    for (const wp of this.weaponPickups) {
-      if (wp.collected) continue;
-      const d = Math.hypot(this.playerX - wp.x, this.playerZ - wp.z);
-      if (d < 1.65) {
-        this.collectWeaponPickup(wp);
-        break;
-      } else if (d < 4.2) {
-        this.nearbyWeaponPickup = wp;
+    if (this.activeMapId === 'zarya') {
+      for (const wp of this.weaponPickups) {
+        if (wp.collected) continue;
+        const d = Math.hypot(this.playerX - wp.x, this.playerZ - wp.z);
+        if (d < 1.65) {
+          this.collectWeaponPickup(wp);
+          break;
+        } else if (d < 4.2) {
+          this.nearbyWeaponPickup = wp;
+        }
       }
     }
 
@@ -4328,47 +5009,236 @@ export class FpsEngine {
       this.weaponAnchor.visible = !scopedSniper;
     }
 
-    // Smooth Multi-Stage Reload Choreography (Left hand drops mag, swaps, racks bolt!)
-    const reloadT = this.reloadTimer > 0 ? 1 - this.reloadTimer / spec.reloadTime : 0;
+    // Realistic Weapon-Specific Multi-Stage Reload Choreography (synced with audio.playReloadSequence!)
+    const reloadDuration = Math.max(0.05, spec.reloadTime * this.classStats.reloadMult);
+    const reloadT = this.reloadTimer > 0 ? Math.min(1, Math.max(0, 1 - this.reloadTimer / reloadDuration)) : 0;
     let reloadDrop = 0;
     let reloadRoll = 0;
     let reloadPitch = 0;
-    let magDrop = 0;
+    let reloadYaw = 0;
+    let magOffX = 0;
+    let magOffY = 0;
+    let magOffZ = 0;
+    let magTiltX = 0;
+    let magTiltZ = 0;
+    let reloadBoltSlide = 0;
+    let reloadBoltRot = 0;
+    let reloadPumpSlide = 0;
     let handOffsetX = 0;
     let handOffsetY = 0;
     let handOffsetZ = 0;
+    const smooth = (k: number) => {
+      const c = Math.max(0, Math.min(1, k));
+      return c * c * (3 - 2 * c);
+    };
 
     if (this.reloadTimer > 0) {
-      if (reloadT < 0.24) {
-        const k = reloadT / 0.24;
-        const s = k * k * (3 - 2 * k);
-        reloadRoll = s * 0.58;
-        reloadPitch = s * 0.26;
-        handOffsetY = -s * 0.06;
-        handOffsetZ = s * 0.14;
-      } else if (reloadT < 0.54) {
-        const k = (reloadT - 0.24) / 0.3;
-        reloadRoll = 0.58;
-        reloadPitch = 0.26;
-        magDrop = Math.sin(k * Math.PI * 0.5) * 0.24;
-        handOffsetY = -0.06 - magDrop * 0.78;
-        handOffsetZ = 0.14;
-      } else if (reloadT < 0.8) {
-        const k = (reloadT - 0.54) / 0.26;
-        reloadRoll = 0.58 * (1 - k * 0.5);
-        reloadPitch = 0.26 * (1 - k * 0.5);
-        magDrop = (1 - k) * 0.24;
-        handOffsetY = -0.06 - magDrop * 0.78;
-        handOffsetZ = 0.14 * (1 - k * 0.3);
+      if (this.weaponId === 'rifle') {
+        // AK-12M: cant -> unlatch & rock mag out -> bring fresh mag up & lock -> slap bolt carrier back/release!
+        if (reloadT < 0.16) {
+          const s = smooth(reloadT / 0.16);
+          reloadRoll = s * 0.56;
+          reloadPitch = s * 0.22;
+          reloadYaw = s * 0.18;
+          handOffsetY = -s * 0.08;
+          handOffsetZ = s * 0.14;
+        } else if (reloadT < 0.42) {
+          const k = (reloadT - 0.16) / 0.26;
+          const out = Math.sin(Math.min(1, k) * Math.PI * 0.5);
+          reloadRoll = 0.56;
+          reloadPitch = 0.22 + Math.sin(k * Math.PI) * 0.06;
+          reloadYaw = 0.18;
+          magOffY = -out * 0.28;
+          magOffZ = -out * 0.05;
+          magTiltX = out * 0.42;
+          handOffsetY = -0.08 - out * 0.2;
+          handOffsetZ = 0.14 - out * 0.04;
+        } else if (reloadT < 0.62) {
+          const k = smooth((reloadT - 0.42) / 0.2);
+          reloadRoll = 0.56 * (1 - k * 0.3);
+          reloadPitch = 0.22 * (1 - k * 0.3);
+          reloadYaw = 0.18 * (1 - k * 0.3);
+          magOffY = -(1 - k) * 0.28;
+          magOffZ = -(1 - k) * 0.05;
+          magTiltX = (1 - k) * 0.42;
+          handOffsetY = -0.08 - (1 - k) * 0.2;
+          handOffsetZ = 0.14;
+          if (k > 0.8) reloadDrop = Math.sin(((k - 0.8) / 0.2) * Math.PI) * 0.03;
+        } else if (reloadT < 0.72) {
+          const s = smooth((reloadT - 0.62) / 0.1);
+          reloadRoll = 0.39 + s * 0.22;
+          reloadPitch = 0.15 + s * 0.08;
+          reloadYaw = 0.12;
+          handOffsetX = s * 0.06;
+          handOffsetY = -0.06 + s * 0.12;
+          handOffsetZ = 0.14 - s * 0.08;
+        } else if (reloadT < 0.92) {
+          const k = (reloadT - 0.72) / 0.2;
+          const rack = Math.sin(k * Math.PI);
+          reloadRoll = 0.61 * (1 - smooth(k));
+          reloadPitch = 0.23 * (1 - smooth(k)) - rack * 0.08;
+          reloadYaw = 0.12 * (1 - smooth(k));
+          reloadBoltSlide = rack * 0.085;
+          handOffsetX = 0.06 * (1 - smooth(k));
+          handOffsetY = 0.06 * (1 - smooth(k));
+          handOffsetZ = 0.06 + rack * 0.095;
+        }
+        reloadDrop += Math.sin(reloadT * Math.PI) * 0.055;
+      } else if (this.weaponId === 'shotgun') {
+        // KS-23: roll port-up -> 4 distinct shell thumb-loads -> firm pump rack back & forward!
+        if (reloadT < 0.16) {
+          const s = smooth(reloadT / 0.16);
+          reloadRoll = -s * 0.52;
+          reloadPitch = s * 0.34;
+          reloadYaw = -s * 0.14;
+          handOffsetY = -s * 0.09;
+          handOffsetZ = s * 0.12;
+        } else if (reloadT < 0.72) {
+          const shellPhase = ((reloadT - 0.16) / 0.56) * 4;
+          const local = shellPhase - Math.floor(shellPhase);
+          const push = Math.sin(local * Math.PI);
+          reloadRoll = -0.52;
+          reloadPitch = 0.34 + push * 0.07;
+          reloadYaw = -0.14;
+          handOffsetX = 0.03 + push * 0.02;
+          handOffsetY = -0.11 + push * 0.09;
+          handOffsetZ = 0.12 - push * 0.04;
+          reloadDrop = push * 0.025;
+        } else if (reloadT < 0.96) {
+          const k = (reloadT - 0.72) / 0.24;
+          const s = smooth(k);
+          const rack = Math.sin(k * Math.PI);
+          reloadRoll = -0.52 * (1 - s);
+          reloadPitch = 0.34 * (1 - s) - rack * 0.1;
+          reloadYaw = -0.14 * (1 - s);
+          reloadPumpSlide = rack * 0.11;
+          handOffsetY = -0.04 * (1 - s);
+          handOffsetZ = 0.12 * (1 - s) + rack * 0.11;
+        }
+        reloadDrop += Math.sin(reloadT * Math.PI) * 0.045;
+      } else if (this.weaponId === 'sniper') {
+        // SV-98: unlock & pull bolt back -> drop heavy mag -> slam fresh mag -> push bolt forward & lock down!
+        if (reloadT < 0.22) {
+          const k = reloadT / 0.22;
+          const lift = smooth(Math.min(1, k * 2));
+          const pull = smooth(Math.max(0, (k - 0.4) / 0.6));
+          reloadRoll = lift * 0.24;
+          reloadPitch = -pull * 0.06;
+          reloadBoltRot = lift * 0.95;
+          reloadBoltSlide = pull * 0.09;
+          handOffsetX = 0.05 * lift;
+          handOffsetY = 0.04 * lift;
+          handOffsetZ = 0.08 * pull;
+        } else if (reloadT < 0.46) {
+          const k = (reloadT - 0.22) / 0.24;
+          const out = Math.sin(k * Math.PI * 0.5);
+          reloadRoll = 0.24 + out * 0.3;
+          reloadPitch = out * 0.24;
+          reloadBoltRot = 0.95;
+          reloadBoltSlide = 0.09;
+          magOffY = -out * 0.26;
+          magTiltX = out * 0.25;
+          handOffsetY = -out * 0.24;
+          handOffsetZ = 0.14;
+        } else if (reloadT < 0.68) {
+          const k = smooth((reloadT - 0.46) / 0.22);
+          reloadRoll = 0.54 - k * 0.3;
+          reloadPitch = 0.24 * (1 - k);
+          reloadBoltRot = 0.95;
+          reloadBoltSlide = 0.09;
+          magOffY = -(1 - k) * 0.26;
+          magTiltX = (1 - k) * 0.25;
+          handOffsetY = -(1 - k) * 0.24;
+          handOffsetZ = 0.14 * (1 - k * 0.4);
+          if (k > 0.78) reloadDrop = Math.sin(((k - 0.78) / 0.22) * Math.PI) * 0.035;
+        } else {
+          const k = (reloadT - 0.68) / 0.32;
+          const push = smooth(Math.min(1, k / 0.55));
+          const lock = smooth(Math.max(0, (k - 0.5) / 0.5));
+          reloadRoll = 0.24 * (1 - lock);
+          reloadPitch = -Math.sin(k * Math.PI) * 0.06;
+          reloadBoltSlide = 0.09 * (1 - push);
+          reloadBoltRot = 0.95 * (1 - lock);
+          handOffsetX = 0.05 * (1 - lock);
+          handOffsetY = 0.03 * (1 - lock);
+          handOffsetZ = 0.08 * (1 - push);
+        }
+        reloadDrop += Math.sin(reloadT * Math.PI) * 0.05;
+      } else if (this.weaponId === 'smg') {
+        // PP-19: crisp cant -> twist helical drum out -> snap new drum in -> quick side bolt flutter!
+        if (reloadT < 0.18) {
+          const s = smooth(reloadT / 0.18);
+          reloadRoll = s * 0.48;
+          reloadPitch = s * 0.18;
+          handOffsetY = -s * 0.08;
+          handOffsetZ = s * 0.12;
+        } else if (reloadT < 0.42) {
+          const k = (reloadT - 0.18) / 0.24;
+          const out = Math.sin(k * Math.PI * 0.5);
+          reloadRoll = 0.48;
+          reloadPitch = 0.18;
+          magOffY = -out * 0.22;
+          magOffZ = -out * 0.08;
+          magTiltZ = out * 0.65;
+          handOffsetY = -0.08 - out * 0.16;
+          handOffsetZ = 0.12 - out * 0.06;
+        } else if (reloadT < 0.66) {
+          const k = smooth((reloadT - 0.42) / 0.24);
+          reloadRoll = 0.48 * (1 - k * 0.35);
+          reloadPitch = 0.18 * (1 - k * 0.35);
+          magOffY = -(1 - k) * 0.22;
+          magOffZ = -(1 - k) * 0.08;
+          magTiltZ = (1 - k) * 0.65;
+          handOffsetY = -0.08 - (1 - k) * 0.16;
+          handOffsetZ = 0.12;
+        } else {
+          const k = (reloadT - 0.66) / 0.34;
+          const rack = Math.sin(k * Math.PI);
+          reloadRoll = 0.31 * (1 - smooth(k));
+          reloadPitch = 0.12 * (1 - smooth(k)) - rack * 0.05;
+          handOffsetX = 0.04 * rack;
+          handOffsetY = 0.04 * rack;
+          handOffsetZ = 0.09 * rack;
+        }
+        reloadDrop += Math.sin(reloadT * Math.PI) * 0.04;
       } else {
-        const k = (reloadT - 0.8) / 0.2;
-        reloadRoll = 0.29 * (1 - k);
-        reloadPitch = 0.13 * (1 - k);
-        handOffsetX = Math.sin(k * Math.PI) * 0.06;
-        handOffsetY = Math.sin(k * Math.PI) * 0.06;
-        handOffsetZ = 0.1 * (1 - k);
+        // RPG-7: lower & angle launch tube -> slide PG-7V warhead down muzzle -> index pin lock -> cock hammer!
+        if (reloadT < 0.2) {
+          const s = smooth(reloadT / 0.2);
+          reloadPitch = s * 0.42;
+          reloadRoll = -s * 0.32;
+          reloadYaw = s * 0.22;
+          magOffZ = -s * 0.45;
+          handOffsetX = -s * 0.04;
+          handOffsetY = s * 0.04;
+          handOffsetZ = -s * 0.14;
+        } else if (reloadT < 0.64) {
+          const k = smooth((reloadT - 0.2) / 0.44);
+          reloadPitch = 0.42;
+          reloadRoll = -0.32;
+          reloadYaw = 0.22;
+          magOffZ = -(1 - k) * 0.45;
+          magTiltZ = (1 - k) * 0.9;
+          handOffsetX = -0.04 * (1 - k);
+          handOffsetY = 0.04 * (1 - k);
+          handOffsetZ = -0.14 * (1 - k);
+          if (k > 0.85) reloadDrop = Math.sin(((k - 0.85) / 0.15) * Math.PI) * 0.045;
+        } else if (reloadT < 0.82) {
+          const k = (reloadT - 0.64) / 0.18;
+          const twist = Math.sin(k * Math.PI);
+          reloadPitch = 0.42 - smooth(k) * 0.2;
+          reloadRoll = -0.32 + twist * 0.14;
+          reloadYaw = 0.22 * (1 - smooth(k) * 0.5);
+          magTiltZ = twist * 0.45;
+          handOffsetY = twist * 0.04;
+        } else {
+          const k = smooth((reloadT - 0.82) / 0.18);
+          reloadPitch = 0.22 * (1 - k);
+          reloadRoll = -0.32 * (1 - k);
+          reloadYaw = 0.11 * (1 - k);
+        }
+        reloadDrop += Math.sin(reloadT * Math.PI) * 0.065;
       }
-      reloadDrop = Math.sin(reloadT * Math.PI) * 0.07;
     }
 
     const isLauncher = this.weaponId === 'launcher';
@@ -4413,16 +5283,89 @@ export class FpsEngine {
       this.recoilKick * 1.45 -
       reloadPitch -
       equipDrop * 1.1;
-    const targetRotY = (this.ads ? 0 : isLauncher ? 0.26 : 0.065) + normalSprint * 0.62 + tac * 0.04;
+    const targetRotY = (this.ads ? 0 : isLauncher ? 0.26 : 0.065) + normalSprint * 0.62 + tac * 0.04 + reloadYaw;
     const targetRotZ = (isLauncher && !this.ads ? -0.05 : 0) + reloadRoll - this.leanAmount * 0.18 + (this.isSliding ? 0.42 : normalSprint * 0.26 + tac * 0.12 + runSway);
     this.weaponAnchor.rotation.x = damp(this.weaponAnchor.rotation.x, targetRotX, 16, dt);
     this.weaponAnchor.rotation.y = damp(this.weaponAnchor.rotation.y, targetRotY, 15, dt);
     this.weaponAnchor.rotation.z = damp(this.weaponAnchor.rotation.z, targetRotZ, 15, dt);
 
     // Keep left arm gripping forend during normal sprint (and normal/fire stance), drop left arm ONLY during one-handed super-sprint!
-    this.activeVm.magMesh.position.y = this.activeVm.magRestY - magDrop;
-    const slidePump = this.weaponId === 'shotgun' && this.pumpAnim > 0
-      ? Math.sin((this.pumpAnim / 0.58) * Math.PI) * 0.1
+    const baseMagZ =
+      this.weaponId === 'rifle' ? -0.15 :
+      this.weaponId === 'sniper' ? -0.14 :
+      this.weaponId === 'smg' ? -0.18 : 0;
+    const stNow = this.ammoState[this.weaponId];
+    if (isLauncher) {
+      // Tube is visibly EMPTY after firing until the reload visibly slides a fresh PG-7V warhead down the muzzle
+      this.activeVm.magMesh.visible = stNow.mag > 0 || (this.reloadTimer > 0 && reloadT >= 0.16);
+    } else {
+      this.activeVm.magMesh.visible = true;
+    }
+    this.activeVm.magMesh.position.set(magOffX, this.activeVm.magRestY + magOffY, baseMagZ + magOffZ);
+    this.activeVm.magMesh.rotation.set(magTiltX, 0, magTiltZ);
+
+    // Post-shot manual bolt-cycle choreography for SV-98 (lift -> pull back -> push forward -> lock down)
+    let shotBoltSlide = 0;
+    let shotBoltRot = 0;
+    let rightBoltX = 0;
+    let rightBoltY = 0;
+    let rightBoltZ = 0;
+    if (this.activeVm.boltMesh) {
+      if (this.boltAnim > 0) this.boltAnim = Math.max(0, this.boltAnim - dt);
+      if (this.weaponId === 'sniper' && this.boltAnim > 0) {
+        const bt = 1 - this.boltAnim / 0.88;
+        if (bt < 0.22) {
+          const k = smooth(bt / 0.22);
+          shotBoltRot = k * 1.05;
+          rightBoltX = k * 0.032;
+          rightBoltY = k * 0.068;
+          rightBoltZ = -k * 0.025;
+        } else if (bt < 0.5) {
+          const k = smooth((bt - 0.22) / 0.28);
+          shotBoltRot = 1.05;
+          shotBoltSlide = k * 0.105;
+          rightBoltX = 0.032;
+          rightBoltY = 0.068;
+          rightBoltZ = -0.025 + k * 0.105;
+        } else if (bt < 0.78) {
+          const k = smooth((bt - 0.5) / 0.28);
+          shotBoltRot = 1.05;
+          shotBoltSlide = (1 - k) * 0.105;
+          rightBoltX = 0.032;
+          rightBoltY = 0.068;
+          rightBoltZ = -0.025 + (1 - k) * 0.105;
+        } else {
+          const k = smooth((bt - 0.78) / 0.22);
+          shotBoltRot = (1 - k) * 1.05;
+          rightBoltX = (1 - k) * 0.032;
+          rightBoltY = (1 - k) * 0.068;
+          rightBoltZ = -(1 - k) * 0.025;
+        }
+        // Subtle tactile cant while cycling the SV-98 bolt handle
+        const cant = Math.sin(bt * Math.PI);
+        this.weaponAnchor.rotation.z += cant * 0.18;
+        this.weaponAnchor.rotation.x -= cant * 0.055;
+      } else if (this.boltAnim > 0) {
+        shotBoltSlide = Math.sin((this.boltAnim / 0.88) * Math.PI) * 0.07;
+      }
+      this.activeVm.boltMesh.position.z = (this.weaponId === 'sniper' ? 0.02 : -0.09) + shotBoltSlide + reloadBoltSlide;
+      this.activeVm.boltMesh.rotation.z = shotBoltRot + reloadBoltRot;
+    }
+
+    // Move right hand slightly onto the bolt knob during SV-98 post-shot cycling
+    const rArm = this.activeVm.rightArm;
+    if (!rArm.userData.restPos) {
+      rArm.userData.restPos = rArm.position.clone();
+    }
+    const rRest = rArm.userData.restPos as THREE.Vector3;
+    rArm.position.set(
+      damp(rArm.position.x, rRest.x + rightBoltX, 24, dt),
+      damp(rArm.position.y, rRest.y + rightBoltY, 24, dt),
+      damp(rArm.position.z, rRest.z + rightBoltZ, 24, dt)
+    );
+
+    const slidePump = this.weaponId === 'shotgun'
+      ? (this.pumpAnim > 0 ? Math.sin((this.pumpAnim / 0.58) * Math.PI) * 0.1 : 0) + reloadPumpSlide
       : 0;
     this.activeVm.leftArm.visible = tac < 0.25;
     this.activeVm.leftArm.position.set(
@@ -4441,12 +5384,6 @@ export class FpsEngine {
       this.activeVm.pumpMesh.position.z = -0.34 + slidePump;
     }
 
-    if (this.activeVm.boltMesh) {
-      if (this.boltAnim > 0) this.boltAnim = Math.max(0, this.boltAnim - dt);
-      const bSlide = this.boltAnim > 0 ? Math.sin((this.boltAnim / 0.72) * Math.PI) * 0.08 : 0;
-      this.activeVm.boltMesh.position.z = (this.weaponId === 'sniper' ? 0.02 : -0.09) + bSlide;
-    }
-
     // Firing & reload completion
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.muzzleTimer > 0) {
@@ -4454,6 +5391,15 @@ export class FpsEngine {
       if (this.muzzleTimer <= 0) {
         this.activeVm.muzzleFlash.visible = false;
         if (this.sharedMuzzleLight) this.sharedMuzzleLight.intensity = 0;
+      }
+    }
+    if (this.pendingAutoReloadTimer > 0) {
+      this.pendingAutoReloadTimer -= dt;
+      if (this.pendingAutoReloadTimer <= 0) {
+        this.pendingAutoReloadTimer = 0;
+        if (this.reloadTimer <= 0 && this.ammoState[this.weaponId].mag === 0 && this.ammoState[this.weaponId].reserve > 0) {
+          this.tryReload();
+        }
       }
     }
     if (this.reloadTimer > 0) {
@@ -4465,7 +5411,9 @@ export class FpsEngine {
         const take = Math.min(needed, st.reserve);
         st.mag += take;
         st.reserve -= take;
-        this.audio.playReloadComplete();
+        if (this.weaponId === 'launcher') {
+          this.activeVm.magMesh.visible = st.mag > 0;
+        }
         this.emitHud(true);
       }
     }
@@ -4499,8 +5447,9 @@ export class FpsEngine {
         const start = { x: prevX, y: prevY, z: prevZ };
         const dir = { x: segDx / segLen, y: segDy / segLen, z: segDz / segLen };
         let bestT = Infinity;
-        for (let ci = 0; ci < MAP_COLLIDERS.length; ci++) {
-          const t = rayIntersectAABB(start, dir, MAP_COLLIDERS[ci], segLen);
+        const cols = this.activeColliders;
+        for (let ci = 0; ci < cols.length; ci++) {
+          const t = rayIntersectAABB(start, dir, cols[ci], segLen);
           if (t !== null && t < bestT) bestT = t;
         }
         if (bestT < Infinity) {
@@ -4512,8 +5461,9 @@ export class FpsEngine {
         }
       }
 
-      if (!hit && nextY <= groundHeightAt(nextX, nextZ) + 0.14) {
-        nextY = groundHeightAt(nextX, nextZ) + 0.18;
+      const gy = this.groundAt(nextX, nextZ);
+      if (!hit && nextY <= gy + 0.14) {
+        nextY = gy + 0.18;
         hit = true;
       }
 
@@ -5113,13 +6063,18 @@ export class FpsEngine {
   }
 
   private updateTitleCamera() {
-    const t = this.totalTime * 0.14;
+    const t = this.totalTime * 0.12;
     if (Math.abs(this.camera.fov - 58) > 0.05) {
       this.camera.fov = 58;
       this.camera.updateProjectionMatrix();
     }
-    this.camera.position.set(Math.sin(t) * 20 + 6, 8.6 + Math.sin(t * 1.4) * 1.3, Math.cos(t) * 16 + 24);
-    this.camera.lookAt(-2, 5.2, -10);
+    if (this.activeMapId === 'rubezh') {
+      this.camera.position.set(Math.sin(t) * 86 + 18, 28 + Math.sin(t * 1.1) * 4, Math.cos(t) * 92 + 52);
+      this.camera.lookAt(0, 6, -8);
+    } else {
+      this.camera.position.set(Math.sin(t) * 20 + 6, 8.6 + Math.sin(t * 1.4) * 1.3, Math.cos(t) * 16 + 24);
+      this.camera.lookAt(-2, 5.2, -10);
+    }
   }
 
   private tick = () => {
@@ -5172,6 +6127,39 @@ export class FpsEngine {
           this.updateRemotePlayers(dt);
           this.updateEffects(dt);
           this.audio.setMusicMode('combat');
+        } else if (this.soloDomination && this.soloRespawnTimer > 0) {
+          this.elapsedSeconds += dt;
+          this.soloRespawnTimer -= dt;
+          this.updateSoloDomination(dt);
+          this.updateProjectiles(dt);
+          this.updateEffects(dt);
+          this.weaponAnchor.visible = false;
+          this.legsRig.root.visible = false;
+          this.operatorRig.root.visible = false;
+          if (this.soloRespawnTimer <= 0 && this.phase === 'playing') {
+            this.soloRespawnTimer = 0;
+            const ownedPoint = this.dominationState?.points.find((pt) => pt.owner === (this.localPlayerTeam ?? 'alpha'));
+            const sp = ownedPoint
+              ? { x: ownedPoint.x + (Math.random() - 0.5) * 14, z: ownedPoint.z + (Math.random() - 0.5) * 14, yaw: 0 }
+              : RUBEZH_TEAM_SPAWNS.alpha[Math.floor(Math.random() * RUBEZH_TEAM_SPAWNS.alpha.length)];
+            this.playerX = sp.x;
+            this.playerZ = sp.z;
+            this.playerY = this.groundAt(sp.x, sp.z);
+            this.playerVy = 0;
+            this.playerYaw = sp.yaw;
+            this.hp = this.maxHp;
+            this.hpGhost = this.maxHp;
+            this.stamina = 100;
+            this.reloadTimer = 0;
+            this.fireCooldown = 0;
+            this.leanTarget = 0;
+            this.leanAmount = 0;
+            this.onGround = true;
+            this.applyPerspectiveVisibility();
+            this.waveBannerText = 'ВОЗРОЖДЕНИЕ';
+            this.waveBannerTimer = 1.6;
+            this.emitHud(true);
+          }
         } else if (this.defeatBeatTimer > 0) {
           this.defeatBeatTimer -= dt;
           this.updateEffects(dt);
@@ -5191,10 +6179,14 @@ export class FpsEngine {
           this.syncVehicleObstacles();
           this.updatePlayer(dt);
           this.updateProjectiles(dt);
-          this.updateEnemies(dt);
-          this.updateAllies(dt);
+          if (this.soloDomination) {
+            this.updateSoloDomination(dt);
+          } else {
+            this.updateEnemies(dt);
+            this.updateAllies(dt);
+          }
           this.updateEffects(dt);
-          const hasBoss = this.enemies.some((e) => e.state !== 'dead' && e.isBoss);
+          const hasBoss = !this.soloDomination && this.enemies.some((e) => e.state !== 'dead' && e.isBoss);
           this.audio.setMusicMode(hasBoss ? 'boss' : 'combat');
         }
 
@@ -5203,6 +6195,13 @@ export class FpsEngine {
           this.hudThrottle = 0.085;
           this.emitHud(false);
         }
+      }
+
+      if (this.skyMesh) {
+        this.skyMesh.position.set(this.camera.position.x, 0, this.camera.position.z);
+      }
+      if (this.activeMapId === 'rubezh' && this.largeMapRig) {
+        this.largeMapRig.update(dt, this.totalTime, this.camera.position, this.dominationState?.points ?? []);
       }
 
       if (!this.contextLost && !document.hidden) {
@@ -5262,10 +6261,13 @@ export class FpsEngine {
     const alive = this.enemies.filter((e) => e.state !== 'dead');
     const boss = alive.find((e) => e.isBoss);
 
-    const pickupBlips: { x: number; z: number; kind: 'medkit' | 'ammo' | 'weapon' }[] = [
-      ...this.pickups.filter((p) => p.active).map((p) => ({ x: p.x, z: p.z, kind: p.kind })),
-      ...this.weaponPickups.filter((w) => !w.collected).map((w) => ({ x: w.x, z: w.z, kind: 'weapon' as const })),
-    ];
+    const pickupBlips: { x: number; z: number; kind: 'medkit' | 'ammo' | 'weapon' }[] =
+      this.activeMapId === 'rubezh' && this.largeMapRig
+        ? this.largeMapRig.pickups.filter((p) => p.active).map((p) => ({ x: p.x, z: p.z, kind: p.def.kind }))
+        : [
+            ...this.pickups.filter((p) => p.active).map((p) => ({ x: p.x, z: p.z, kind: p.kind })),
+            ...this.weaponPickups.filter((w) => !w.collected).map((w) => ({ x: w.x, z: w.z, kind: 'weapon' as const })),
+          ];
 
     const clsDef = OPERATOR_CLASSES[this.loadout.classId];
     const perkDef = PERK_DEFS[this.loadout.perkId];
@@ -5311,15 +6313,32 @@ export class FpsEngine {
     const respawnRemaining =
       this.multiplayerMode && !this.localPlayerAlive && this.localPlayerRespawnAt > 0
         ? Math.max(0, Number(((this.localPlayerRespawnAt - Date.now()) / 1000).toFixed(1)))
+        : this.soloDomination && this.soloRespawnTimer > 0
+        ? Math.max(0, Number(this.soloRespawnTimer.toFixed(1)))
         : 0;
+
+    const activeControlPoint =
+      this.dominationState?.points.find((pt) => Math.hypot(this.playerX - pt.x, this.playerZ - pt.z) <= pt.radius) ?? null;
 
     this.callbacks.onHudUpdate({
       phase: this.phase,
+      mapId: this.activeMapId,
+      dominationState: this.dominationState
+        ? {
+            ...this.dominationState,
+            tickets: {
+              alpha: Math.ceil(this.dominationState.tickets.alpha),
+              bravo: Math.ceil(this.dominationState.tickets.bravo),
+            },
+            points: this.dominationState.points.map((p) => ({ ...p })),
+          }
+        : null,
+      activeControlPoint: activeControlPoint ? { ...activeControlPoint } : null,
       multiplayer: this.multiplayerMode,
       multiplayerRoomId: this.multiplayerRoomId,
       multiplayerRoomName: this.multiplayerRoomName,
       multiplayerModeKind: this.multiplayerModeKind,
-      playerTeam: this.multiplayerMode ? this.localPlayerTeam : null,
+      playerTeam: this.multiplayerMode || this.soloDomination ? this.localPlayerTeam : null,
       carryingEnemyFlag,
       ctfState: this.multiplayerMode && this.multiplayerModeKind === 'ctf' ? this.ctfState : null,
       multiplayerPlayers: mpRows,
@@ -5341,8 +6360,14 @@ export class FpsEngine {
       totalWaves: TOTAL_WAVES,
       enemiesRemaining: this.multiplayerMode
         ? Array.from(this.remotePlayers.values()).filter(
-            (rp) => rp.alive && (this.multiplayerModeKind !== 'ctf' || !this.localPlayerTeam || rp.team !== this.localPlayerTeam)
+            (rp) =>
+              rp.alive &&
+              ((this.multiplayerModeKind !== 'ctf' && this.multiplayerModeKind !== 'domination') ||
+                !this.localPlayerTeam ||
+                rp.team !== this.localPlayerTeam)
           ).length
+        : this.soloDomination
+        ? this.soloDominationBots.filter((b) => b.alive && b.team !== (this.localPlayerTeam ?? 'alpha')).length
         : alive.length,
       waveTotal: this.waveTotal,
       score: this.score,
@@ -5378,7 +6403,7 @@ export class FpsEngine {
         !this.activeVehicle && this.nearbyWeaponPickup
           ? `[E] Подобрать — ${WEAPONS[this.nearbyWeaponPickup.weaponId].name}`
           : '',
-      bossActive: !this.multiplayerMode && !!boss,
+      bossActive: !this.multiplayerMode && !this.soloDomination && !!boss,
       bossName: boss ? boss.displayName : '',
       bossTitle: boss ? boss.titleText : '',
       bossHp: boss ? Math.max(0, Math.round(boss.hp)) : 0,
@@ -5387,8 +6412,20 @@ export class FpsEngine {
       playerX: this.playerX,
       playerZ: this.playerZ,
       playerYaw: this.playerYaw,
-      enemyBlips: this.multiplayerMode ? [] : alive.map((e) => ({ x: e.x, z: e.z, archetype: e.archetype })),
-      allyBlips: this.multiplayerMode ? [] : this.allies.map((a) => ({ x: a.x, z: a.z, callsign: a.callsign })),
+      enemyBlips: this.multiplayerMode
+        ? []
+        : this.soloDomination
+        ? this.soloDominationBots
+            .filter((b) => b.alive && b.team !== (this.localPlayerTeam ?? 'alpha'))
+            .map((b) => ({ x: b.x, z: b.z, archetype: 'assault' as const }))
+        : alive.map((e) => ({ x: e.x, z: e.z, archetype: e.archetype })),
+      allyBlips: this.multiplayerMode
+        ? []
+        : this.soloDomination
+        ? this.soloDominationBots
+            .filter((b) => b.alive && b.team === (this.localPlayerTeam ?? 'alpha'))
+            .map((b) => ({ x: b.x, z: b.z, callsign: b.name }))
+        : this.allies.map((a) => ({ x: a.x, z: a.z, callsign: a.callsign })),
       remotePlayerBlips: this.multiplayerMode
         ? Array.from(this.remotePlayers.values()).map((rp) => ({
             id: rp.id,
@@ -5402,7 +6439,7 @@ export class FpsEngine {
         : [],
       vehicleBlips: this.vehicles.map((v) => ({ x: v.x, z: v.z, yaw: v.yaw, kind: v.def.kind })),
       killFeed: [...this.killFeed],
-      barrelPositions: this.barrels.filter((b) => !b.exploded).map((b) => ({ x: b.x, z: b.z })),
+      barrelPositions: this.activeMapId === 'zarya' ? this.barrels.filter((b) => !b.exploded).map((b) => ({ x: b.x, z: b.z })) : [],
       pickupPositions: pickupBlips,
     });
   }
@@ -5610,6 +6647,9 @@ export class FpsEngine {
     this.clearEnemies(true);
     this.clearAllies();
     this.clearRemotePlayers();
+    this.clearSoloDominationBots();
+    this.largeMapRig?.dispose();
+    this.largeMapRig = null;
     this.mpClient.disconnect();
     this.grenadeGeo.dispose();
     this.grenadeMat.dispose();

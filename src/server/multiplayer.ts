@@ -1,10 +1,19 @@
-import { isExplosionBlocked } from '../game/rules.ts';
+import { clampToMapBounds, groundHeightAtForMap, isExplosionBlocked, stepDominationPoints } from '../game/rules.ts';
 import { MAP_COLLIDERS } from '../game/worldData.ts';
+import {
+  RUBEZH_COLLIDERS,
+  RUBEZH_CONTROL_POINTS,
+  RUBEZH_HALF_SIZE,
+  RUBEZH_MAX_TICKETS,
+  RUBEZH_TEAM_SPAWNS,
+  RUBEZH_VEHICLE_DEFS,
+} from '../game/largeMapData.ts';
+import type { ControlPointState, DominationEvent, DominationHudState, MapId } from '../game/types';
 
 export type ServerWeaponId = 'rifle' | 'shotgun' | 'sniper' | 'smg' | 'launcher';
 export type ServerClassId = 'assault' | 'sniper' | 'engineer' | 'scout';
 export type TeamId = 'alpha' | 'bravo';
-export type MultiplayerRoomMode = 'ctf' | 'ffa';
+export type MultiplayerRoomMode = 'ctf' | 'ffa' | 'domination';
 export type FlagStatus = 'at_base' | 'carried' | 'dropped';
 
 export interface ServerFlagState {
@@ -78,6 +87,8 @@ export interface MultiplayerRoomSummary {
   id: string;
   name: string;
   mode: MultiplayerRoomMode;
+  mapId: MapId;
+  areaLabel?: string;
   playerCount: number;
   maxPlayers: number;
   isDefault: boolean;
@@ -138,12 +149,15 @@ interface InternalRoom {
   id: string;
   name: string;
   mode: MultiplayerRoomMode;
+  mapId: MapId;
   maxPlayers: number;
   isDefault: boolean;
   createdAt: number;
   players: Map<string, ServerPlayerState>;
   vehicles: Map<string, ServerVehicleState>;
   ctf: CtfRoomSnapshot;
+  domination: DominationHudState;
+  lastDominationTickAt: number;
   lastShotAt: Map<string, number>;
   lastExplosionAt: Map<string, number>;
   lastRamAt: Map<string, number>;
@@ -294,7 +308,15 @@ export function normalizeWeaponId(raw: unknown): ServerWeaponId {
 }
 
 export function normalizeRoomMode(raw: unknown): MultiplayerRoomMode {
-  return raw === 'ffa' ? 'ffa' : 'ctf';
+  if (raw === 'ffa') return 'ffa';
+  if (raw === 'domination') return 'domination';
+  return 'ctf';
+}
+
+export function normalizeMapId(raw: unknown, mode: MultiplayerRoomMode): MapId {
+  if (raw === 'rubezh') return 'rubezh';
+  if (raw === 'zarya') return 'zarya';
+  return mode === 'domination' ? 'rubezh' : 'zarya';
 }
 
 export function normalizeTeamId(raw: unknown): TeamId | null {
@@ -346,6 +368,37 @@ function cloneCtfSnapshot(ctf: CtfRoomSnapshot): CtfRoomSnapshot {
   };
 }
 
+function createInitialDominationState(): DominationHudState {
+  return {
+    points: RUBEZH_CONTROL_POINTS.map((def): ControlPointState => ({
+      ...def,
+      owner: def.initialOwner,
+      progress: def.initialOwner === 'alpha' ? 100 : def.initialOwner === 'bravo' ? -100 : 0,
+      alphaCount: 0,
+      bravoCount: 0,
+      contested: false,
+      capturingTeam: null,
+    })),
+    tickets: { alpha: RUBEZH_MAX_TICKETS, bravo: RUBEZH_MAX_TICKETS },
+    maxTickets: RUBEZH_MAX_TICKETS,
+    winnerTeam: null,
+    resetAt: 0,
+  };
+}
+
+function cloneDominationSnapshot(dom: DominationHudState): DominationHudState {
+  return {
+    points: dom.points.map((p) => ({ ...p })),
+    tickets: {
+      alpha: Math.ceil(dom.tickets.alpha),
+      bravo: Math.ceil(dom.tickets.bravo),
+    },
+    maxTickets: dom.maxTickets,
+    winnerTeam: dom.winnerTeam,
+    resetAt: dom.resetAt,
+  };
+}
+
 function clampCoord(val: unknown, fallback: number, min = -PLAYABLE_RADIUS, max = PLAYABLE_RADIUS): number {
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -354,14 +407,15 @@ function clampCoord(val: unknown, fallback: number, min = -PLAYABLE_RADIUS, max 
 
 function sanitizeVec3(
   raw: unknown,
-  fallback: { x: number; y: number; z: number }
+  fallback: { x: number; y: number; z: number },
+  maxXZ = 120
 ): { x: number; y: number; z: number } {
   if (!raw || typeof raw !== 'object') return { ...fallback };
   const rec = raw as Record<string, unknown>;
   return {
-    x: clampCoord(rec.x, fallback.x, -120, 120),
-    y: clampCoord(rec.y, fallback.y, -2, 40),
-    z: clampCoord(rec.z, fallback.z, -120, 120),
+    x: clampCoord(rec.x, fallback.x, -maxXZ, maxXZ),
+    y: clampCoord(rec.y, fallback.y, -2, 85),
+    z: clampCoord(rec.z, fallback.z, -maxXZ, maxXZ),
   };
 }
 
@@ -446,6 +500,61 @@ export function pickTeamSpawn(
   return best;
 }
 
+export function pickDominationSpawn(
+  room: InternalRoom,
+  team: TeamId,
+  seedIndex = 0
+): SpawnPointDef {
+  const basePool: SpawnPointDef[] = RUBEZH_TEAM_SPAWNS[team].map((s) => ({
+    x: s.x,
+    y: groundHeightAtForMap(s.x, s.z, 'rubezh'),
+    z: s.z,
+    yaw: s.yaw,
+  }));
+  const opponents: ServerPlayerState[] = [];
+  for (const p of room.players.values()) {
+    if (p.alive && p.team !== team) opponents.push(p);
+  }
+  const pool: SpawnPointDef[] = [...basePool];
+  for (const pt of room.domination.points) {
+    if (pt.owner === team && !pt.contested) {
+      const offsetZ = team === 'alpha' ? 11 : -11;
+      const sx = pt.x + ((seedIndex % 3) - 1) * 6;
+      const sz = pt.z + offsetZ;
+      let nearestEnemy = Infinity;
+      for (const op of opponents) {
+        const d = Math.hypot(sx - op.x, sz - op.z);
+        if (d < nearestEnemy) nearestEnemy = d;
+      }
+      if (nearestEnemy > 26) {
+        pool.push({
+          x: sx,
+          y: groundHeightAtForMap(sx, sz, 'rubezh'),
+          z: sz,
+          yaw: team === 'alpha' ? 0 : Math.PI,
+        });
+      }
+    }
+  }
+  if (opponents.length === 0) {
+    return pool[Math.abs(seedIndex) % pool.length];
+  }
+  let best = pool[0];
+  let bestScore = -1;
+  for (const sp of pool) {
+    let minDist = Infinity;
+    for (const op of opponents) {
+      const d = Math.hypot(sp.x - op.x, sp.z - op.z);
+      if (d < minDist) minDist = d;
+    }
+    if (minDist > bestScore) {
+      bestScore = minDist;
+      best = sp;
+    }
+  }
+  return best;
+}
+
 function pickBalancedTeam(room: InternalRoom, preferredRaw?: unknown): TeamId {
   let alphaCount = 0;
   let bravoCount = 0;
@@ -469,22 +578,28 @@ export class MultiplayerRoomManager {
   private spawnCounter = 0;
 
   constructor() {
-    this.createOrEnsureRoom('arena-1', 'Сектор Заря · Захват флага', true, 'ctf');
-    this.createOrEnsureRoom('arena-2', 'Полигон · Каждый за себя', true, 'ffa');
+    this.createOrEnsureRoom('arena-rubezh', 'Полигон «Рубеж» · Захват точек', true, 'domination', 'rubezh');
+    this.createOrEnsureRoom('arena-1', 'Сектор Заря · Захват флага', true, 'ctf', 'zarya');
+    this.createOrEnsureRoom('arena-2', 'Полигон · Каждый за себя', true, 'ffa', 'zarya');
   }
 
   createOrEnsureRoom(
     rawId: string,
     rawName?: string,
     isDefault = false,
-    rawMode: unknown = 'ctf'
+    rawMode: unknown = 'ctf',
+    rawMapId?: unknown
   ): InternalRoom {
     const id = sanitizeRoomId(rawId);
     const existing = this.rooms.get(id);
     if (existing) return existing;
 
+    const mode = normalizeRoomMode(rawMode);
+    const mapId = normalizeMapId(rawMapId, mode);
+    const vehSource = mapId === 'rubezh' ? RUBEZH_VEHICLE_DEFS : INITIAL_VEHICLES;
+
     const vehicles = new Map<string, ServerVehicleState>();
-    for (const v of INITIAL_VEHICLES) {
+    for (const v of vehSource) {
       vehicles.set(v.id, {
         id: v.id,
         x: v.x,
@@ -499,13 +614,16 @@ export class MultiplayerRoomManager {
     const room: InternalRoom = {
       id,
       name: sanitizeRoomName(rawName, id),
-      mode: normalizeRoomMode(rawMode),
-      maxPlayers: DEFAULT_MAX_PLAYERS,
+      mode,
+      mapId,
+      maxPlayers: mapId === 'rubezh' ? 16 : DEFAULT_MAX_PLAYERS,
       isDefault,
       createdAt: Date.now(),
       players: new Map(),
       vehicles,
       ctf: createInitialCtfState(),
+      domination: createInitialDominationState(),
+      lastDominationTickAt: Date.now(),
       lastShotAt: new Map(),
       lastExplosionAt: new Map(),
       lastRamAt: new Map(),
@@ -721,6 +839,66 @@ export class MultiplayerRoomManager {
     return { changed, events };
   }
 
+  private stepRoomDomination(
+    room: InternalRoom,
+    nowMs: number
+  ): { changed: boolean; events: DominationEvent[] } {
+    if (room.mode !== 'domination') return { changed: false, events: [] };
+    const dt = Math.max(0.05, Math.min(1.0, (nowMs - room.lastDominationTickAt) / 1000));
+    room.lastDominationTickAt = nowMs;
+
+    if (room.domination.winnerTeam) {
+      if (nowMs >= room.domination.resetAt) {
+        room.domination = createInitialDominationState();
+        return { changed: true, events: [] };
+      }
+      return { changed: false, events: [] };
+    }
+
+    const occupants = Array.from(room.players.values()).map((p) => ({
+      team: p.team,
+      x: p.x,
+      z: p.z,
+      alive: p.alive,
+    }));
+
+    const res = stepDominationPoints(room.domination.points, room.domination.tickets, occupants, dt);
+    const events: DominationEvent[] = [...res.events];
+
+    if (res.capturedPointIds.length > 0) {
+      for (const pid of res.capturedPointIds) {
+        const pt = room.domination.points.find((x) => x.id === pid);
+        if (!pt || !pt.owner) continue;
+        for (const p of room.players.values()) {
+          if (p.alive && p.team === pt.owner && Math.hypot(p.x - pt.x, p.z - pt.z) <= pt.radius + 2) {
+            p.score += 150;
+          }
+        }
+      }
+    }
+
+    if (room.domination.tickets.alpha <= 0 || room.domination.tickets.bravo <= 0) {
+      const winnerTeam: TeamId = room.domination.tickets.alpha <= 0 ? 'bravo' : 'alpha';
+      room.domination.winnerTeam = winnerTeam;
+      room.domination.resetAt = nowMs + VICTORY_RESET_MS;
+      events.push({
+        kind: 'victory',
+        pointId: 'match',
+        pointLabel: winnerTeam === 'alpha' ? 'А' : 'Б',
+        pointName: winnerTeam === 'alpha' ? 'ПОБЕДА АЛЬФА' : 'ПОБЕДА БРАВО',
+        team: winnerTeam,
+        tickets: {
+          alpha: Math.ceil(room.domination.tickets.alpha),
+          bravo: Math.ceil(room.domination.tickets.bravo),
+        },
+        winnerTeam,
+      });
+      return { changed: true, events };
+    }
+
+    return { changed: res.changed || events.length > 0, events };
+  }
+
   listRooms(): MultiplayerRoomSummary[] {
     const list: MultiplayerRoomSummary[] = [];
     for (const r of this.rooms.values()) {
@@ -728,14 +906,23 @@ export class MultiplayerRoomManager {
         id: r.id,
         name: r.name,
         mode: r.mode,
+        mapId: r.mapId,
+        areaLabel: r.mapId === 'rubezh' ? '417 867 м²' : '23 235 м²',
         playerCount: r.players.size,
         maxPlayers: r.maxPlayers,
         isDefault: r.isDefault,
-        scores: r.mode === 'ctf' ? { ...r.ctf.scores } : undefined,
+        scores:
+          r.mode === 'ctf'
+            ? { ...r.ctf.scores }
+            : r.mode === 'domination'
+            ? { alpha: Math.ceil(r.domination.tickets.alpha), bravo: Math.ceil(r.domination.tickets.bravo) }
+            : undefined,
       });
     }
     list.sort((a, b) => {
       if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+      if (a.mode === 'domination' && b.mode !== 'domination') return -1;
+      if (b.mode === 'domination' && a.mode !== 'domination') return 1;
       if (b.playerCount !== a.playerCount) return b.playerCount - a.playerCount;
       return a.id.localeCompare(b.id);
     });
@@ -746,9 +933,11 @@ export class MultiplayerRoomManager {
     roomId: string;
     roomName: string;
     mode: MultiplayerRoomMode;
+    mapId: MapId;
     players: ServerPlayerState[];
     vehicles: ServerVehicleState[];
     ctf: CtfRoomSnapshot | null;
+    domination: DominationHudState | null;
   } | null {
     const room = this.rooms.get(sanitizeRoomId(roomId));
     if (!room) return null;
@@ -756,9 +945,11 @@ export class MultiplayerRoomManager {
       roomId: room.id,
       roomName: room.name,
       mode: room.mode,
+      mapId: room.mapId,
       players: Array.from(room.players.values()).map((p) => ({ ...p })),
       vehicles: Array.from(room.vehicles.values()).map((v) => ({ ...v })),
       ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+      domination: room.mode === 'domination' ? cloneDominationSnapshot(room.domination) : null,
     };
   }
 
@@ -766,6 +957,7 @@ export class MultiplayerRoomManager {
     roomId: string;
     roomName?: string;
     mode?: unknown;
+    mapId?: unknown;
     preferredTeam?: unknown;
     playerId: string;
     playerName?: unknown;
@@ -777,14 +969,16 @@ export class MultiplayerRoomManager {
         roomId: string;
         roomName: string;
         mode: MultiplayerRoomMode;
+        mapId: MapId;
         player: ServerPlayerState;
         players: ServerPlayerState[];
         vehicles: ServerVehicleState[];
         ctf: CtfRoomSnapshot | null;
+        domination: DominationHudState | null;
       }
     | { ok: false; reason: string } {
     const roomId = sanitizeRoomId(opts.roomId);
-    const room = this.createOrEnsureRoom(roomId, opts.roomName, false, opts.mode);
+    const room = this.createOrEnsureRoom(roomId, opts.roomName, false, opts.mode, opts.mapId);
     const existing = room.players.get(opts.playerId);
     if (existing) {
       return {
@@ -792,15 +986,17 @@ export class MultiplayerRoomManager {
         roomId: room.id,
         roomName: room.name,
         mode: room.mode,
+        mapId: room.mapId,
         player: { ...existing },
         players: Array.from(room.players.values()).map((p) => ({ ...p })),
         vehicles: Array.from(room.vehicles.values()).map((v) => ({ ...v })),
         ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+        domination: room.mode === 'domination' ? cloneDominationSnapshot(room.domination) : null,
       };
     }
 
     if (room.players.size >= room.maxPlayers) {
-      return { ok: false, reason: 'Комната заполнена (макс. 8 игроков)' };
+      return { ok: false, reason: `Комната заполнена (макс. ${room.maxPlayers} игроков)` };
     }
 
     const classId = normalizeClassId(opts.classId);
@@ -808,7 +1004,9 @@ export class MultiplayerRoomManager {
     const maxHp = CLASS_MAX_HP[classId];
     const team = pickBalancedTeam(room, opts.preferredTeam);
     const spawn =
-      room.mode === 'ctf'
+      room.mode === 'domination'
+        ? pickDominationSpawn(room, team, this.spawnCounter++)
+        : room.mode === 'ctf'
         ? pickTeamSpawn(room.players.values(), team, this.spawnCounter++)
         : pickFarthestSpawn(room.players.values(), this.spawnCounter++);
 
@@ -846,10 +1044,12 @@ export class MultiplayerRoomManager {
       roomId: room.id,
       roomName: room.name,
       mode: room.mode,
+      mapId: room.mapId,
       player: { ...player },
       players: Array.from(room.players.values()).map((p) => ({ ...p })),
       vehicles: Array.from(room.vehicles.values()).map((v) => ({ ...v })),
       ctf: room.mode === 'ctf' ? cloneCtfSnapshot(room.ctf) : null,
+      domination: room.mode === 'domination' ? cloneDominationSnapshot(room.domination) : null,
     };
   }
 
@@ -914,17 +1114,14 @@ export class MultiplayerRoomManager {
       return null;
     }
 
-    let x = clampCoord(patch.x, player.x);
-    let z = clampCoord(patch.z, player.z);
-    const dist = Math.hypot(x, z);
-    if (dist > PLAYABLE_RADIUS) {
-      const s = PLAYABLE_RADIUS / dist;
-      x *= s;
-      z *= s;
-    }
-    player.x = Number(x.toFixed(3));
-    player.y = Number(clampCoord(patch.y, player.y, -1, 14).toFixed(3));
-    player.z = Number(z.toFixed(3));
+    const maxBound = room.mapId === 'rubezh' ? RUBEZH_HALF_SIZE : PLAYABLE_RADIUS;
+    const rawX = clampCoord(patch.x, player.x, -maxBound, maxBound);
+    const rawZ = clampCoord(patch.z, player.z, -maxBound, maxBound);
+    const clamped = clampToMapBounds(rawX, rawZ, room.mapId);
+    const maxY = room.mapId === 'rubezh' ? 65 : 14;
+    player.x = Number(clamped.x.toFixed(3));
+    player.y = Number(clampCoord(patch.y, player.y, -1, maxY).toFixed(3));
+    player.z = Number(clamped.z.toFixed(3));
     player.yaw = Number(clampCoord(patch.yaw, player.yaw, -100, 100).toFixed(4));
     player.pitch = Number(clampCoord(patch.pitch, player.pitch, -1.5, 1.5).toFixed(4));
     player.crouching = Boolean(patch.crouching);
@@ -1029,19 +1226,16 @@ export class MultiplayerRoomManager {
     const vehicle = room.vehicles.get(vehId);
     if (!vehicle || vehicle.driverId !== playerId) return null;
 
-    let x = clampCoord(patch.x, vehicle.x);
-    let z = clampCoord(patch.z, vehicle.z);
-    const dist = Math.hypot(x, z);
-    if (dist > PLAYABLE_RADIUS) {
-      const s = PLAYABLE_RADIUS / dist;
-      x *= s;
-      z *= s;
-    }
+    const maxBound = room.mapId === 'rubezh' ? RUBEZH_HALF_SIZE : PLAYABLE_RADIUS;
+    const rawX = clampCoord(patch.x, vehicle.x, -maxBound, maxBound);
+    const rawZ = clampCoord(patch.z, vehicle.z, -maxBound, maxBound);
+    const clamped = clampToMapBounds(rawX, rawZ, room.mapId);
 
-    vehicle.x = Number(x.toFixed(3));
-    vehicle.z = Number(z.toFixed(3));
+    vehicle.x = Number(clamped.x.toFixed(3));
+    vehicle.z = Number(clamped.z.toFixed(3));
+    const maxVehSpeed = room.mapId === 'rubezh' ? 22 : 17;
     vehicle.yaw = Number(clampCoord(patch.yaw, vehicle.yaw, -100, 100).toFixed(4));
-    vehicle.speed = Number(clampCoord(patch.speed, vehicle.speed, -10, 17).toFixed(2));
+    vehicle.speed = Number(clampCoord(patch.speed, vehicle.speed, -12, maxVehSpeed).toFixed(2));
     vehicle.steerAngle = Number(clampCoord(patch.steerAngle, vehicle.steerAngle, -0.8, 0.8).toFixed(3));
 
     player.x = vehicle.x;
@@ -1069,7 +1263,7 @@ export class MultiplayerRoomManager {
     if (!room || !driver || !driver.alive || !victim || !victim.alive || driverId === targetPlayerId) {
       return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
-    if (room.mode === 'ctf' && driver.team === victim.team) {
+    if ((room.mode === 'ctf' || room.mode === 'domination') && driver.team === victim.team) {
       return { accepted: false, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
     if (!driver.vehicleId) {
@@ -1142,9 +1336,10 @@ export class MultiplayerRoomManager {
     const room = this.rooms.get(sanitizeRoomId(roomId));
     const shooter = room?.players.get(shooterId);
     const weaponId = normalizeWeaponId(input.weaponId);
+    const maxXZ = room?.mapId === 'rubezh' ? 360 : 120;
     const fallbackPos = shooter ? { x: shooter.x, y: shooter.y + 1.4, z: shooter.z } : { x: 0, y: 1.4, z: 0 };
-    const muzzle = sanitizeVec3(input.muzzle, fallbackPos);
-    const end = sanitizeVec3(input.end, { x: muzzle.x, y: muzzle.y, z: muzzle.z - 20 });
+    const muzzle = sanitizeVec3(input.muzzle, fallbackPos, maxXZ);
+    const end = sanitizeVec3(input.end, { x: muzzle.x, y: muzzle.y, z: muzzle.z - 20 }, maxXZ);
     let velocity: { x: number; y: number; z: number } | undefined;
     if (weaponId === 'launcher' && input.velocity && typeof input.velocity === 'object') {
       const vRaw = input.velocity as Record<string, unknown>;
@@ -1179,7 +1374,7 @@ export class MultiplayerRoomManager {
       if (h.targetPlayerId === shooterId) continue;
       const victim = room.players.get(h.targetPlayerId);
       if (!victim || !victim.alive) continue;
-      if (room.mode === 'ctf' && victim.team === shooter.team) continue;
+      if ((room.mode === 'ctf' || room.mode === 'domination') && victim.team === shooter.team) continue;
 
       const dist = Math.hypot(victim.x - shooter.x, victim.z - shooter.z);
       if (dist > spec.range + 6) continue;
@@ -1249,7 +1444,8 @@ export class MultiplayerRoomManager {
   } {
     const room = this.rooms.get(sanitizeRoomId(roomId));
     const shooter = room?.players.get(shooterId);
-    const cleanOrigin = sanitizeVec3(origin, { x: 0, y: 0.5, z: 0 });
+    const maxXZ = room?.mapId === 'rubezh' ? 360 : 120;
+    const cleanOrigin = sanitizeVec3(origin, { x: 0, y: 0.5, z: 0 }, maxXZ);
     if (!room || !shooter) {
       return { accepted: false, reason: 'player_not_in_room', origin: cleanOrigin, events: [], releasedVehicles: [], ctfEvents: [], ctf: null };
     }
@@ -1265,16 +1461,17 @@ export class MultiplayerRoomManager {
     const events: DamageEvent[] = [];
     const releasedVehicles: ServerVehicleState[] = [];
     const ctfEvents: CtfEvent[] = [];
+    const colliders = room.mapId === 'rubezh' ? RUBEZH_COLLIDERS : MAP_COLLIDERS;
 
     for (const victim of room.players.values()) {
       if (!victim.alive) continue;
       const isSelf = victim.id === shooter.id;
-      if (room.mode === 'ctf' && !isSelf && victim.team === shooter.team) continue;
+      if ((room.mode === 'ctf' || room.mode === 'domination') && !isSelf && victim.team === shooter.team) continue;
 
       const dist = Math.hypot(victim.x - cleanOrigin.x, victim.z - cleanOrigin.z);
       const rawDmg = computeServerExplosionDamage(dist, isSelf ? blastRadius * 0.65 : blastRadius, isSelf ? 32 : maxDamage);
       if (rawDmg <= 0) continue;
-      if (isExplosionBlocked(cleanOrigin, { x: victim.x, y: victim.y, z: victim.z }, MAP_COLLIDERS)) continue;
+      if (isExplosionBlocked(cleanOrigin, { x: victim.x, y: victim.y, z: victim.z }, colliders)) continue;
 
       victim.hp = Math.max(0, victim.hp - rawDmg);
       let killed = false;
@@ -1326,7 +1523,9 @@ export class MultiplayerRoomManager {
       for (const player of room.players.values()) {
         if (!player.alive && nowMs >= player.respawnAt) {
           const sp =
-            room.mode === 'ctf'
+            room.mode === 'domination'
+              ? pickDominationSpawn(room, player.team, this.spawnCounter++)
+              : room.mode === 'ctf'
               ? pickTeamSpawn(room.players.values(), player.team, this.spawnCounter++)
               : pickFarthestSpawn(room.players.values(), this.spawnCounter++);
           player.x = sp.x;
@@ -1361,6 +1560,25 @@ export class MultiplayerRoomManager {
       const step = this.stepRoomCtf(room, nowMs);
       if (step.changed || step.events.length > 0) {
         states.push({ roomId: room.id, ctf: cloneCtfSnapshot(room.ctf) });
+      }
+      for (const ev of step.events) {
+        events.push({ roomId: room.id, event: ev });
+      }
+    }
+    return { states, events };
+  }
+
+  tickDomination(nowMs = Date.now()): {
+    states: Array<{ roomId: string; domination: DominationHudState }>;
+    events: Array<{ roomId: string; event: DominationEvent }>;
+  } {
+    const states: Array<{ roomId: string; domination: DominationHudState }> = [];
+    const events: Array<{ roomId: string; event: DominationEvent }> = [];
+    for (const room of this.rooms.values()) {
+      if (room.mode !== 'domination') continue;
+      const step = this.stepRoomDomination(room, nowMs);
+      if (step.changed || step.events.length > 0) {
+        states.push({ roomId: room.id, domination: cloneDominationSnapshot(room.domination) });
       }
       for (const ev of step.events) {
         events.push({ roomId: room.id, event: ev });

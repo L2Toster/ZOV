@@ -19,7 +19,7 @@ import {
   submitScoreToGamePushServer,
   type RemoteLeaderboardEntry,
 } from './game/gamepushClient';
-import type { HudSnapshot, LoadoutConfig, MultiplayerRoomMode, TeamId } from './game/types';
+import type { HudSnapshot, LoadoutConfig, MapId, MultiplayerRoomMode, TeamId } from './game/types';
 import {
   OPERATOR_CLASSES,
   PERK_DEFS,
@@ -39,6 +39,9 @@ const DEFAULT_LOADOUT: LoadoutConfig = {
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
+  mapId: 'rubezh',
+  dominationState: null,
+  activeControlPoint: null,
   multiplayer: false,
   multiplayerRoomId: '',
   multiplayerRoomName: '',
@@ -112,6 +115,7 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FpsEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [selectedMap, setSelectedMap] = useState<MapId>('rubezh');
   const [loadout, setLoadout] = useState<LoadoutConfig>(DEFAULT_LOADOUT);
   const [hitmarker, setHitmarker] = useState({ key: 0, head: false, kill: false });
   const [damageFlashKey, setDamageFlashKey] = useState(0);
@@ -142,9 +146,13 @@ export default function App() {
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
+    const mapParam = params.get('map')?.trim();
+    const initialMap: MapId = mapParam === 'zarya' ? 'zarya' : 'rubezh';
+    setSelectedMap(initialMap);
+    engine.setSelectedMap(initialMap);
     const roomParam = params.get('room')?.trim() || '';
     if (params.get('autostart') === '1') {
-      engine.startGame(false);
+      engine.startGame(false, initialMap);
     } else if (roomParam) {
       setMpInitialRoomId(roomParam);
       setMpOpen(true);
@@ -202,10 +210,16 @@ export default function App() {
     });
   };
 
+  const handleSelectMap = (mapId: MapId) => {
+    setSelectedMap(mapId);
+    engineRef.current?.setSelectedMap(mapId);
+  };
+
   const handleJoinMultiplayer = async (opts: {
     roomId: string;
     roomName?: string;
     mode?: MultiplayerRoomMode;
+    mapId?: MapId;
     preferredTeam?: TeamId;
     playerName: string;
   }) => {
@@ -228,13 +242,15 @@ export default function App() {
       {hud.phase === 'title' && (
         <TitleOverlay
           bestScore={hud.bestScore}
+          selectedMap={selectedMap}
           loadout={loadout}
           masterVolume={hud.masterVolume}
           musicVolume={hud.musicVolume}
+          onSelectMap={handleSelectMap}
           onLoadoutChange={handleLoadoutChange}
           onMasterVolumeChange={handleMasterVolume}
           onMusicVolumeChange={handleMusicVolume}
-          onStart={() => engineRef.current?.startGame()}
+          onStart={() => engineRef.current?.startGame(true, selectedMap)}
           onOpenMultiplayer={() => setMpOpen(true)}
           onOpenLeaderboard={handleOpenLeaderboard}
         />

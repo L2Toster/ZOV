@@ -382,9 +382,10 @@ async function createApp() {
       if (type === 'join') {
         detachClientFromRoom(ws, meta);
         const joined = roomManager.joinRoom({
-          roomId: typeof msg.roomId === 'string' ? msg.roomId : 'arena-1',
+          roomId: typeof msg.roomId === 'string' ? msg.roomId : 'arena-rubezh',
           roomName: typeof msg.roomName === 'string' ? msg.roomName : undefined,
           mode: msg.mode,
+          mapId: msg.mapId,
           preferredTeam: msg.preferredTeam,
           playerId: meta.playerId,
           playerName: msg.playerName,
@@ -402,10 +403,12 @@ async function createApp() {
           roomId: joined.roomId,
           roomName: joined.roomName,
           mode: joined.mode,
+          mapId: joined.mapId,
           player: joined.player,
           players: joined.players,
           vehicles: joined.vehicles,
           ctf: joined.ctf,
+          domination: joined.domination,
         });
         broadcastToRoom(
           joined.roomId,
@@ -655,6 +658,21 @@ async function createApp() {
     for (const e of ctfTick.events) {
       broadcastToRoom(e.roomId, {
         type: 'ctf:event',
+        roomId: e.roomId,
+        event: e.event,
+      });
+    }
+    const domTick = roomManager.tickDomination(now);
+    for (const s of domTick.states) {
+      broadcastToRoom(s.roomId, {
+        type: 'domination:state',
+        roomId: s.roomId,
+        domination: s.domination,
+      });
+    }
+    for (const e of domTick.events) {
+      broadcastToRoom(e.roomId, {
+        type: 'domination:event',
         roomId: e.roomId,
         event: e.event,
       });
